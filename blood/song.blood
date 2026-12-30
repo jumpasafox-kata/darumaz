@@ -624,15 +624,27 @@ pub fn add_pattern(s: Song) -> Song {
     let rows = empty_rows(64, cols)
     let name = "Pattern ${out.patterns.len() + 1}"
     out.patterns.push(Pattern { name, lines: 64, rows })
+    let raw0 = raw_root_of(out.clone())
+    if raw0.is_object() {
+        out.raw = .Some(ensure_raw_array_len(raw0, "patterns", out.patterns.len()))
+    }
     out
 }
 
-/// Append a deep copy of one pattern and return the song.
+/// Append a deep copy of one pattern and return the song. Raw pattern extras
+/// such as automation curves are copied with it.
 pub fn duplicate_pattern(s: Song, p: u64) -> Song {
     let out = s.clone()
     if p < out.patterns.len() {
         let pat = out.patterns.get_cloned(p) ?? Pattern { name: "", lines: 0, rows: Vec.new<Vec<Cell>>() }
         out.patterns.push(Pattern { name: "${pat.name} copy", lines: pat.lines, rows: pat.rows.clone() })
+        let raw0 = raw_root_of(out.clone())
+        if raw0.is_object() {
+            let padded = ensure_raw_array_len(raw0, "patterns", out.patterns.len())
+            let arr = jget(padded, "patterns")
+            let src_raw = if raw_item(arr, p).is_object() { raw_item(arr, p) } else { jempty_object() }
+            out.raw = .Some(jobj_set(padded, "patterns", jlist_set(arr, out.patterns.len() - 1, src_raw)))
+        }
     }
     out
 }
@@ -662,6 +674,59 @@ pub fn order_remove_last(s: Song) -> Song {
         out.order = kept
     }
     out
+}
+
+/// Move one order slot one step earlier (`dir < 0`) or later (`dir > 0`),
+/// keeping the number of slots.
+pub fn order_move(s: Song, i: u64, dir: i64) -> Song {
+    let out = s.clone()
+    if i >= out.order.len() || out.order.len() < 2 {
+        return out
+    }
+    let target = i.to_i64() + dir
+    if target < 0 || target >= out.order.len().to_i64() {
+        return out
+    }
+    let j = target.to_u64()
+    let a = out.order.get_cloned(i) ?? 0
+    let b = out.order.get_cloned(j) ?? 0
+    out.order[i] = b
+    out.order[j] = a
+    out
+}
+
+/// Remove one order slot by index, keeping at least one slot.
+pub fn order_remove_at(s: Song, i: u64) -> Song {
+    let out = s.clone()
+    if out.order.len() <= 1 || i >= out.order.len() {
+        return out
+    }
+    let kept = Vec.new<u64>()
+    let k: u64 = 0
+    while k < out.order.len() {
+        if k != i {
+            kept.push(out.order.get_cloned(k) ?? 0)
+        }
+        k += 1
+    }
+    out.order = kept
+    out
+}
+
+/// A copy of an optional instrument reference after one instrument was
+/// removed: the removed index becomes none and higher indices shift down.
+pub fn remap_inst(inst: Option<u64>, removed: u64) -> Option<u64> {
+    if inst is .Some(x) {
+        if x == removed {
+            .None
+        } else if x > removed {
+            .Some(x - 1)
+        } else {
+            .Some(x)
+        }
+    } else {
+        .None
+    }
 }
 
 /// Apply a Chordomat (or Snail Keys) write to one cell: the lowest voice goes
@@ -1262,6 +1327,1042 @@ pub fn from_drmi(text: str) -> Song fails { std.json.Bad } {
     }
 }
 
+priv fn jempty_object() -> std.json.Value {
+    std.json.Value.Object { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+}
+
+priv fn jlist_append(list: std.json.Value, val: std.json.Value) -> std.json.Value {
+    if list is std.json.Value.List { items } {
+        let ni = std.buf.new<std.json.Value>()
+        let i: u64 = 0
+        while i < items.len() {
+            ni.push(items.get(i).clone())
+            i += 1
+        }
+        ni.push(val.clone())
+        std.json.Value.List { items: ni }
+    } else {
+        list
+    }
+}
+
+priv fn jlist_remove(list: std.json.Value, idx: u64) -> std.json.Value {
+    if list is std.json.Value.List { items } {
+        let ni = std.buf.new<std.json.Value>()
+        let i: u64 = 0
+        while i < items.len() {
+            if i != idx {
+                ni.push(items.get(i).clone())
+            }
+            i += 1
+        }
+        std.json.Value.List { items: ni }
+    } else {
+        list
+    }
+}
+
+/// Like jlist_set, but grows the list with `0.5` numbers up to `idx`.
+priv fn jlist_set_f64(list: std.json.Value, idx: u64, val: f64) -> std.json.Value {
+    let ni = std.buf.new<std.json.Value>()
+    let cur_len = if list is std.json.Value.List { items } { items.len() } else { 0 }
+    let i: u64 = 0
+    while i <= idx {
+        if i == idx {
+            ni.push(std.json.Value.from_f64(val))
+        } else if i < cur_len {
+            ni.push(raw_item(list, i))
+        } else {
+            ni.push(std.json.Value.from_f64(0.5))
+        }
+        i += 1
+    }
+    let after = idx + 1
+    while after < cur_len {
+        ni.push(raw_item(list, after))
+        after += 1
+    }
+    std.json.Value.List { items: ni }
+}
+
+/// Pad a raw top-level list with empty objects up to `count` members.
+priv fn ensure_raw_array_len(raw: std.json.Value, key: str, count: u64) -> std.json.Value {
+    if !raw.is_object() {
+        return raw.clone()
+    }
+    let cur = jget(raw, key)
+    let ni = std.buf.new<std.json.Value>()
+    if cur is std.json.Value.List { items } {
+        let i: u64 = 0
+        while i < items.len() {
+            ni.push(items.get(i).clone())
+            i += 1
+        }
+    }
+    while ni.len() < count {
+        ni.push(jempty_object())
+    }
+    jobj_set(raw, key, std.json.Value.List { items: ni })
+}
+
+/// Make sure a parsed song's raw `instruments` and `tracks` lists have one
+/// object per tracked item, adding empty objects when a voice or track was
+/// added.
+priv fn ensure_raw_instruments(s: Song, raw: std.json.Value) -> std.json.Value {
+    let with_inst = ensure_raw_array_len(raw, "instruments", s.instruments.len())
+    ensure_raw_array_len(with_inst, "tracks", s.tracks.len())
+}
+
+/// The default Plaits model for a voice: the saved one, or the waveform
+/// compatibility table from `src/song.ts` when the file has no model yet.
+priv fn default_model_value(ins: Instrument) -> std.json.Value {
+    let engine: u64 = 8
+    let harmonics: f64 = 0.5
+    let timbre: f64 = 0.0
+    let morph: f64 = 0.66
+    if ins.wave == "sine" {
+        engine = 13
+        harmonics = 0.0
+        timbre = 0.0
+        morph = 0.0
+    } else if ins.wave == "triangle" {
+        engine = 8
+        harmonics = 0.5
+        timbre = 0.0
+        morph = 0.33
+    } else if ins.wave == "square" {
+        engine = 0
+        harmonics = 0.5
+        timbre = 1.0
+        morph = 0.5
+    } else if ins.wave == "pulse" {
+        engine = 8
+        harmonics = 0.5
+        timbre = 0.0
+        morph = 0.9
+    } else if ins.wave == "noise" {
+        engine = 17
+        harmonics = 1.0
+        timbre = 1.0
+        morph = 0.0
+    } else if ins.wave == "fm" {
+        engine = 10
+        harmonics = fclamp(ins.fm_ratio / 8.0, 0.0, 1.0)
+        timbre = fclamp(ins.fm_index, 0.0, 1.0)
+        morph = 0.0
+    } else if ins.wave == "super" {
+        engine = 6
+        harmonics = 0.0
+        timbre = 0.5
+        morph = 0.5
+    }
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    keys.push("engine")
+    values.push(std.json.Value.from_u64(engine))
+    keys.push("harmonics")
+    values.push(std.json.Value.from_f64(harmonics))
+    keys.push("timbre")
+    values.push(std.json.Value.from_f64(timbre))
+    keys.push("morph")
+    values.push(std.json.Value.from_f64(morph))
+    keys.push("aux")
+    values.push(std.json.Value.from_f64(0.0))
+    keys.push("decay")
+    values.push(std.json.Value.from_f64(0.5))
+    keys.push("colour")
+    values.push(std.json.Value.from_f64(0.5))
+    std.json.Value.Object { keys: keys, values: values }
+}
+
+/// The default vector value for a shape: that shape's own parameter count
+/// and defaults from `darumaz.vector`.
+priv fn default_vector_value(shape: u64) -> std.json.Value {
+    let s = if shape >= darumaz.vector.shape_count() { 0 } else { shape }
+    let defaults = darumaz.vector.defaults(s)
+    let params = std.buf.new<std.json.Value>()
+    let i: u64 = 0
+    while i < defaults.len() {
+        params.push(std.json.Value.from_f64(defaults.get_cloned(i) ?? 0.0))
+        i += 1
+    }
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    keys.push("shape")
+    values.push(std.json.Value.from_u64(s))
+    keys.push("params")
+    values.push(std.json.Value.List { items: params })
+    std.json.Value.Object { keys: keys, values: values }
+}
+
+/// Make sure the song has a raw tree with `instruments` and `tracks` lists,
+/// creating an empty object when the song is a fresh demo. Other raw helpers
+/// can then add track or instrument extras.
+pub fn ensure_raw(s: Song) -> Song {
+    let out = s.clone()
+    let r = raw_root_of(out.clone())
+    let base = if r.is_object() { r } else { jempty_object() }
+    let with_inst = ensure_raw_array_len(base, "instruments", out.instruments.len())
+    out.raw = .Some(ensure_raw_array_len(with_inst, "tracks", out.tracks.len()))
+    out
+}
+
+/// Set one number on an item of a top-level raw array, such as an audio lane
+/// or a VCA. Returns the song unchanged when the item is missing.
+pub fn patch_raw_number(s: Song, key: str, idx: u64, field: str, value: f64) -> Song {
+    let out = s.clone()
+    let root = raw_root_of(out.clone())
+    if root.is_object() {
+        let arr = jget(root, key)
+        if arr.is_array() && idx < arr.len() {
+            let item = raw_item(arr, idx)
+            if item.is_object() {
+                let updated = jobj_set(item, field, std.json.Value.from_f64(value))
+                out.raw = .Some(jobj_set(root, key, jlist_set(arr, idx, updated)))
+            }
+        }
+    }
+    out
+}
+
+/// Set one boolean on an item of a top-level raw array (audio lane mute).
+pub fn patch_raw_bool(s: Song, key: str, idx: u64, field: str, value: bool) -> Song {
+    let out = s.clone()
+    let root = raw_root_of(out.clone())
+    if root.is_object() {
+        let arr = jget(root, key)
+        if arr.is_array() && idx < arr.len() {
+            let item = raw_item(arr, idx)
+            if item.is_object() {
+                let updated = jobj_set(item, field, std.json.Value.Bool { value: value })
+                out.raw = .Some(jobj_set(root, key, jlist_set(arr, idx, updated)))
+            }
+        }
+    }
+    out
+}
+
+/// Read a boolean on an item of a top-level raw array.
+pub fn raw_bool_at(s: Song, key: str, idx: u64, field: str, fallback: bool) -> bool {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        let item = raw_item(jget(root, key), idx)
+        return jb(item, field, fallback)
+    }
+    fallback
+}
+
+/// Read a number on an item of a top-level raw array, defaulting to `fallback`.
+pub fn raw_number_at(s: Song, key: str, idx: u64, field: str, fallback: f64) -> f64 {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        let item = raw_item(jget(root, key), idx)
+        return jf(item, field, fallback)
+    }
+    fallback
+}
+
+/// Read a string on an item of a top-level raw array (clip sample, lane name).
+pub fn raw_str_at(s: Song, key: str, idx: u64, field: str, fallback: str) -> str {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        let item = raw_item(jget(root, key), idx)
+        return js(item, field, fallback.clone())
+    }
+    fallback.clone()
+}
+
+/// Read a string on the top-level raw object (video name and path).
+pub fn raw_top_str(s: Song, key: str, field: str, fallback: str) -> str {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        let item = jget(root, key)
+        if item.is_object() {
+            return js(item, field, fallback.clone())
+        }
+    }
+    fallback.clone()
+}
+
+/// Read a number on the top-level raw object.
+pub fn raw_top_number(s: Song, key: str, field: str, fallback: f64) -> f64 {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        let item = jget(root, key)
+        if item.is_object() {
+            return jf(item, field, fallback)
+        }
+    }
+    fallback
+}
+
+/// Read a boolean on the top-level raw object.
+pub fn raw_top_bool(s: Song, key: str, field: str, fallback: bool) -> bool {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        let item = jget(root, key)
+        if item.is_object() {
+            return jb(item, field, fallback)
+        }
+    }
+    fallback
+}
+
+/// The number of top-level audio clips.
+pub fn clip_count(s: Song) -> u64 {
+    raw_len(s, "clips")
+}
+
+/// One audio clip as plain values for the timeline view.
+pub struct ClipView {
+    pub sample_id: str
+    pub row: u64
+    pub rows: u64
+    pub gain: f64
+    pub track: u64
+    pub mode: str
+    pub pitch: f64
+    pub stretch: f64
+}
+
+pub fn clip_view(s: Song, i: u64) -> ClipView {
+    ClipView {
+        sample_id: raw_str_at(s.clone(), "clips", i, "sampleId", "?"),
+        row: raw_number_at(s.clone(), "clips", i, "row", 0.0).to_u64(),
+        rows: raw_number_at(s.clone(), "clips", i, "rows", 4.0).to_u64(),
+        gain: raw_number_at(s.clone(), "clips", i, "gain", 1.0),
+        track: raw_number_at(s.clone(), "clips", i, "track", 0.0).to_u64(),
+        mode: raw_str_at(s.clone(), "clips", i, "mode", "resample"),
+        pitch: raw_number_at(s.clone(), "clips", i, "pitch", 0.0),
+        stretch: raw_number_at(s.clone(), "clips", i, "stretch", 1.0),
+    }
+}
+
+pub struct LaneView {
+    pub name: str
+    pub gain: f64
+    pub mute: bool
+}
+
+pub fn audio_lane_count(s: Song) -> u64 {
+    raw_len(s, "audioTracks")
+}
+
+pub fn audio_lane_view(s: Song, i: u64) -> LaneView {
+    LaneView {
+        name: raw_str_at(s.clone(), "audioTracks", i, "name", "Audio ${i + 1}"),
+        gain: raw_number_at(s.clone(), "audioTracks", i, "gain", 1.0),
+        mute: raw_bool_at(s.clone(), "audioTracks", i, "mute", false),
+    }
+}
+
+pub fn vca_count(s: Song) -> u64 {
+    raw_len(s, "vcas")
+}
+
+pub fn vca_view(s: Song, i: u64) -> LaneView {
+    LaneView {
+        name: raw_str_at(s.clone(), "vcas", i, "name", "VCA ${i + 2}"),
+        gain: raw_number_at(s.clone(), "vcas", i, "gain", 1.0),
+        mute: raw_bool_at(s.clone(), "vcas", i, "mute", false),
+    }
+}
+
+/// Number of automation curves saved on one pattern (`pattern.automation`).
+pub fn pattern_automation_count(s: Song, p: u64) -> u64 {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        let pat = raw_item(jget(root, "patterns"), p)
+        return raw_count(jget(pat, "automation"))
+    }
+    0
+}
+
+/// Total automation curves across every pattern.
+pub fn total_automation_count(s: Song) -> u64 {
+    let total: u64 = 0
+    let p: u64 = 0
+    while p < s.patterns.len() {
+        total += pattern_automation_count(s.clone(), p)
+        p += 1
+    }
+    total
+}
+
+/// Number of automation curves in all patterns that target an instrument
+/// (each curve has an `inst` owner).
+pub fn instrument_automation_count(s: Song, i: u64) -> u64 {
+    let total: u64 = 0
+    let root = raw_root_of(s.clone())
+    if root.is_object() {
+        let pats = jget(root, "patterns")
+        if pats.is_array() {
+            let p: u64 = 0
+            while p < pats.len() {
+                let curves = jget(raw_item(pats.clone(), p), "automation")
+                if curves.is_array() {
+                    let c: u64 = 0
+                    while c < curves.len() {
+                        let curve = raw_item(curves.clone(), c)
+                        if curve.is_object() && ju(curve, "inst", 99999999) == i {
+                            total += 1
+                        }
+                        c += 1
+                    }
+                }
+                p += 1
+            }
+        }
+    }
+    total
+}
+
+/// True when the raw song has a video reference.
+pub fn has_video(s: Song) -> bool {
+    raw_root_of(s).is_object() && jget(raw_root_of(s), "video").is_object()
+}
+
+/// Number of layers of the video reference (0, 1 or more than one).
+pub fn video_layer_count(s: Song) -> u64 {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        let arr = jget(root, "videoLayers")
+        if arr.is_array() {
+            return arr.len()
+        }
+        if jget(root, "video").is_object() {
+            return 1
+        }
+    }
+    0
+}
+
+/// The number of items in a top-level raw array (audio lanes, VCAs, clips).
+pub fn raw_len(s: Song, key: str) -> u64 {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        return jget(root, key).len()
+    }
+    0
+}
+
+/// Read one instrument parameter in the same field numbering as
+/// `adjust_instrument`.
+pub fn instrument_param_value(s: Song, inst_idx: u64, field: u64) -> f64 {
+    if inst_idx >= s.instruments.len() {
+        return 0.0
+    }
+    let ins = s.instruments.get_cloned(inst_idx) ?? s.instruments[0].clone()
+    if field == 0 { return ins.attack }
+    if field == 1 { return ins.decay }
+    if field == 2 { return ins.sustain }
+    if field == 3 { return ins.release }
+    if field == 4 { return ins.cutoff }
+    if field == 5 { return ins.res }
+    if field == 6 { return ins.gain }
+    if field == 7 { return ins.pan }
+    if field == 26 { return ins.fm_ratio }
+    if field == 27 { return ins.fm_index }
+    let iv = raw_instrument_item(s, inst_idx)
+    if field == 28 { return jf(iv, "glide", 0.0) }
+    if field == 29 {
+        return if jb(iv, "mono", false) { 1.0 } else { 0.0 }
+    }
+    let model = jget(iv, "model")
+    if !model.is_object() {
+        model = default_model_value(ins)
+    }
+    if field == 8 { return ju(model, "engine", 8).to_f64() }
+    if field == 9 { return jf(model, "harmonics", 0.5) }
+    if field == 10 { return jf(model, "timbre", 0.0) }
+    if field == 11 { return jf(model, "morph", 0.66) }
+    if field == 12 { return jf(model, "aux", 0.0) }
+    if field == 13 { return jf(model, "decay", 0.5) }
+    if field == 14 { return jf(model, "colour", 0.5) }
+    let vec = jget(iv, "vector")
+    if !vec.is_object() {
+        vec = default_vector_value(0)
+    }
+    let shape = ju(vec, "shape", 0)
+    if field == 15 { return shape.to_f64() }
+    if field >= 16 && field <= 25 {
+        let pi = field - 16
+        if pi >= darumaz.vector.param_count(shape) {
+            return 0.0
+        }
+        let spec = darumaz.vector.param_spec(shape, pi)
+        let params = jget(vec, "params")
+        if params.is_array() && pi < params.len() {
+            return raw_item(params, pi).as_f64() ?? spec.default_value
+        }
+        return spec.default_value
+    }
+    0.0
+}
+
+/// Edit one instrument parameter. Fields 0..=7 are the tracked voice values
+/// (attack, decay, sustain, release, cutoff, resonance, gain, pan), 8..=14 are
+/// the Plaits model (engine, harmonics, timbre, morph, aux, decay, colour),
+/// 15..=23 the vector shape and its own parameters (per-shape count, labels,
+/// ranges, steps and defaults in `darumaz.vector`), 24..=25 the legacy FM ratio
+/// and index, 26 portamento glide ticks and 27 the mono flag. Each step moves
+/// by `dir`; changing the vector shape resets its parameters to the new
+/// shape's defaults, and editing one parameter keeps it inside its own range.
+pub fn adjust_instrument(s: Song, inst_idx: u64, field: u64, dir: i64) -> Song {
+    let out = s.clone()
+    if inst_idx >= out.instruments.len() {
+        return out
+    }
+    let ins = out.instruments.get_cloned(inst_idx) ?? out.instruments[0].clone()
+    let d = dir.to_f64()
+    if field == 0 {
+        let mul = if dir > 0 { 1.25 } else { 0.8 }
+        ins.attack = fclamp(ins.attack * mul, 0.002, 8.0)
+        out.instruments[inst_idx] = ins
+        return out
+    } else if field == 1 {
+        ins.decay = fclamp(ins.decay + d * 0.02, 0.005, 8.0)
+        out.instruments[inst_idx] = ins
+        return out
+    } else if field == 2 {
+        ins.sustain = fclamp(ins.sustain + d * 0.05, 0.0, 1.0)
+        out.instruments[inst_idx] = ins
+        return out
+    } else if field == 3 {
+        ins.release = fclamp(ins.release + d * 0.02, 0.005, 12.0)
+        out.instruments[inst_idx] = ins
+        return out
+    } else if field == 4 {
+        let mul = if dir > 0 { 1.2 } else { 0.8333333333333334 }
+        ins.cutoff = fclamp(ins.cutoff * mul, 20.0, 20000.0)
+        out.instruments[inst_idx] = ins
+        return out
+    } else if field == 5 {
+        ins.res = fclamp(ins.res + d * 0.05, 0.0, 0.95)
+        out.instruments[inst_idx] = ins
+        return out
+    } else if field == 6 {
+        ins.gain = fclamp(ins.gain + d * 0.05, 0.0, 1.5)
+        out.instruments[inst_idx] = ins
+        return out
+    } else if field == 7 {
+        ins.pan = fclamp(ins.pan + d * 0.05, 0.0, 1.0)
+        out.instruments[inst_idx] = ins
+        return out
+    } else if field == 26 {
+        ins.fm_ratio = fclamp(ins.fm_ratio + d * 0.25, 0.25, 8.0)
+        out.instruments[inst_idx] = ins
+        return out
+    } else if field == 27 {
+        ins.fm_index = fclamp(ins.fm_index + d * 0.05, 0.0, 1.0)
+        out.instruments[inst_idx] = ins
+        return out
+    }
+    // Model and vector live in the raw instrument so the host script sees them.
+    // A fresh demo has no raw tree yet: build one so the edit saves and renders.
+    let raw0 = raw_root_of(out.clone())
+    let base = if raw0.is_object() { raw0 } else { jempty_object() }
+    let raw = ensure_raw_instruments(out.clone(), base)
+    let arr = jget(raw, "instruments")
+    let iv = raw_item(arr, inst_idx)
+    if !iv.is_object() {
+        iv = jempty_object()
+    }
+    if field >= 8 && field <= 14 {
+        let model = jget(iv, "model")
+        if !model.is_object() {
+            model = default_model_value(ins.clone())
+        }
+        if field == 8 {
+            let cur = ju(model, "engine", 8).to_i64() + dir
+            let wrapped = ((cur % 24) + 24) % 24
+            model = jobj_set(model, "engine", std.json.Value.from_u64(wrapped.to_u64()))
+        } else {
+            let key = if field == 9 { "harmonics" } else if field == 10 { "timbre" } else if field == 11 { "morph" } else if field == 12 { "aux" } else if field == 13 { "decay" } else { "colour" }
+            let cur = jf(model, key, 0.5)
+            model = jobj_set(model, key, std.json.Value.from_f64(fclamp(cur + d * 0.05, 0.0, 1.0)))
+        }
+        iv = jobj_set(iv, "model", model)
+    } else if field == 15 {
+        let vec = jget(iv, "vector")
+        if !vec.is_object() {
+            vec = default_vector_value(0)
+        }
+        let cur = ju(vec, "shape", 0).to_i64() + dir
+        let wrapped = ((cur % 15) + 15) % 15
+        let ns = wrapped.to_u64()
+        vec = jobj_set(vec, "shape", std.json.Value.from_u64(ns))
+        let defaults = darumaz.vector.defaults(ns)
+        let params = std.buf.new<std.json.Value>()
+        let k: u64 = 0
+        while k < defaults.len() {
+            params.push(std.json.Value.from_f64(defaults.get_cloned(k) ?? 0.0))
+            k += 1
+        }
+        vec = jobj_set(vec, "params", std.json.Value.List { items: params })
+        iv = jobj_set(iv, "vector", vec)
+    } else if field >= 16 && field <= 25 {
+        let vec = jget(iv, "vector")
+        if !vec.is_object() {
+            vec = default_vector_value(0)
+        }
+        let shape = ju(vec, "shape", 0)
+        let pi = field - 16
+        if pi >= darumaz.vector.param_count(shape) {
+            return out
+        }
+        let spec = darumaz.vector.param_spec(shape, pi)
+        let params = jget(vec, "params")
+        let cur = if params.is_array() && pi < params.len() {
+            raw_item(params, pi).as_f64() ?? spec.default_value
+        } else {
+            spec.default_value
+        }
+        let next = jlist_set_f64(params, pi, fclamp(cur + d * spec.step, spec.min, spec.max))
+        vec = jobj_set(vec, "params", next)
+        iv = jobj_set(iv, "vector", vec)
+    } else if field == 28 {
+        let cur = jf(iv, "glide", 0.0)
+        iv = jobj_set(iv, "glide", std.json.Value.from_f64(fclamp(cur + d, 0.0, 64.0)))
+    } else if field == 29 {
+        let cur = jb(iv, "mono", false)
+        iv = jobj_set(iv, "mono", std.json.Value.Bool { value: !cur })
+    } else {
+        return out
+    }
+    out.raw = .Some(jobj_set(raw, "instruments", jlist_set(arr, inst_idx, iv)))
+    out
+}
+
+priv fn jobj_remove(obj: std.json.Value, key: str) -> std.json.Value {
+    if obj is std.json.Value.Object { keys, values } {
+        let nk = std.buf.new<str>()
+        let nv = std.buf.new<std.json.Value>()
+        let i: u64 = 0
+        while i < keys.len() {
+            if keys.get(i) != key {
+                nk.push(keys.get(i).clone())
+                nv.push(values.get(i).clone())
+            }
+            i += 1
+        }
+        std.json.Value.Object { keys: nk, values: nv }
+    } else {
+        obj
+    }
+}
+
+priv fn raw_instrument_item(s: Song, idx: u64) -> std.json.Value {
+    let root = raw_root_of(s)
+    if root.is_object() {
+        let item = raw_item(jget(root, "instruments"), idx)
+        if item.is_object() {
+            return item
+        }
+    }
+    jempty_object()
+}
+
+/// Change the legacy waveform of an instrument and drop any saved Plaits model
+/// so `edo-host` plays the new waveform through its compatibility table.
+pub fn set_instrument_wave(s: Song, idx: u64, wave: str) -> Song {
+    let out = s.clone()
+    if idx >= out.instruments.len() {
+        return out
+    }
+    let ins = out.instruments.get_cloned(idx) ?? out.instruments[0].clone()
+    ins.wave = wave.clone()
+    out.instruments[idx] = ins
+    let root = raw_root_of(out.clone())
+    if root.is_object() {
+        let raw = ensure_raw_instruments(out.clone(), root)
+        let arr = jget(raw, "instruments")
+        let iv = jobj_remove(raw_item(arr, idx), "model")
+        out.raw = .Some(jobj_set(raw, "instruments", jlist_set(arr, idx, iv)))
+    }
+    out
+}
+
+/// Switch a voice between the oscillator path and its sample zones.
+pub fn set_instrument_source(s: Song, idx: u64, wave: str) -> Song {
+    let out = s.clone()
+    if idx >= out.instruments.len() {
+        return out
+    }
+    let root = raw_root_of(out.clone())
+    let base = if root.is_object() { root } else { jempty_object() }
+    let raw = ensure_raw_instruments(out.clone(), base)
+    let arr = jget(raw, "instruments")
+    let iv = jobj_set(raw_item(arr, idx), "source", std.json.Value.Str { value: wave.clone() })
+    out.raw = .Some(jobj_set(raw, "instruments", jlist_set(arr, idx, iv)))
+    out
+}
+
+/// True when a parsed instrument has `"source":"sample"`.
+pub fn instrument_uses_sample(s: Song, idx: u64) -> bool {
+    js(raw_instrument_item(s, idx), "source", "") == "sample"
+}
+
+/// One line that lists the raw voice features of an instrument: saved Plaits
+/// model, vector shape, sample zones, plugin slot and modulation matrix.
+pub fn instrument_info_line(s: Song, idx: u64) -> str {
+    let iv = raw_instrument_item(s, idx)
+    let out = ""
+    let model = jget(iv, "model")
+    if model.is_object() {
+        let eng = ju(model, "engine", 0)
+        let h = jf(model, "harmonics", 0.0)
+        let t = jf(model, "timbre", 0.0)
+        let m = jf(model, "morph", 0.0)
+        out.push("Plaits engine $eng (H ${darumaz.tuning.fixed(fclamp(h, 0.0, 1.0), 2)} T ${darumaz.tuning.fixed(fclamp(t, 0.0, 1.0), 2)} M ${darumaz.tuning.fixed(fclamp(m, 0.0, 1.0), 2)})")
+    } else {
+        out.push("legacy wave table")
+    }
+    let vec = jget(iv, "vector")
+    if vec.is_object() {
+        out.push(" · vector shape ${ju(vec, "shape", 0)}")
+    }
+    let zones = raw_count(jget(iv, "zones"))
+    if zones > 0 {
+        out.push(" · zones $zones")
+    }
+    if instrument_uses_sample(s, idx) {
+        out.push(" · source sample")
+    }
+    let plugin = js(iv, "plugin", "")
+    if !plugin.is_empty() {
+        out.push(" · plugin $plugin")
+    }
+    let mod = jget(iv, "mod")
+    if mod.is_object() {
+        out.push(" · mod matrix")
+    }
+    if jget(iv, "smplfo").is_object() {
+        out.push(" · sample LFO")
+    }
+    out
+}
+
+priv fn raw_count(v: std.json.Value) -> u64 {
+    if v is std.json.Value.List { items } {
+        items.len()
+    } else {
+        0
+    }
+}
+
+priv fn default_track(name: str, idx: u64) -> Track {
+    Track { name: name.clone(), voices: 4, gain: 0.8, pan: 0.5, mute: false, solo: false, inst: .Some(idx), swing: .None, sends: zero_sends() }
+}
+
+/// Grow every pattern to the current track count with empty cells.
+priv fn widen_patterns_tracks(source: Song) -> Song {
+    let out = source.clone()
+    let cols = out.tracks.len()
+    let i: u64 = 0
+    while i < out.patterns.len() {
+        let pat = out.patterns.get_cloned(i) ?? Pattern { name: "", lines: 0, rows: Vec.new<Vec<Cell>>() }
+        let rows = Vec.new<Vec<Cell>>()
+        let r: u64 = 0
+        while r < pat.rows.len() {
+            let line = pat.rows.get_cloned(r) ?? Vec.new<Cell>()
+            while line.len() < cols {
+                line.push(empty_cell())
+            }
+            rows.push(line)
+            r += 1
+        }
+        out.patterns[i] = Pattern { name: pat.name.clone(), lines: pat.lines, rows: rows }
+        i += 1
+    }
+    out
+}
+
+/// Add a new saw-wave instrument with its own track, and widen the patterns.
+pub fn instrument_add(s: Song) -> Song {
+    let out = s.clone()
+    let idx = out.instruments.len()
+    let name = "Instrument ${idx + 1}"
+    out.instruments.push(Instrument {
+        name: name.clone(),
+        wave: "saw",
+        attack: 0.01,
+        decay: 0.12,
+        sustain: 0.8,
+        release: 0.2,
+        gain: 0.8,
+        pan: 0.5,
+        cutoff: 12000.0,
+        res: 0.1,
+        fm_ratio: 2.0,
+        fm_index: 0.3,
+        fx: Vec.new<FilterSpec>(),
+    })
+    out.tracks.push(default_track(name, idx))
+    let widened = widen_patterns_tracks(out.clone())
+    out.patterns = widened.patterns
+    let raw0 = raw_root_of(out.clone())
+    if raw0.is_object() {
+        out.raw = .Some(ensure_raw_instruments(out.clone(), raw0))
+    }
+    out
+}
+
+/// Copy an instrument (tracked values and raw model/vector/plugin/fx data)
+/// to a new slot with its own track.
+pub fn instrument_duplicate(s: Song, src: u64) -> Song {
+    let out = s.clone()
+    if src >= out.instruments.len() {
+        return out
+    }
+    let base = out.instruments.get_cloned(src) ?? out.instruments[0].clone()
+    let idx = out.instruments.len()
+    let name = "${base.name} copy"
+    let copy = base.clone()
+    copy.name = name.clone()
+    out.instruments.push(copy)
+    let track_src = if src < out.tracks.len() { out.tracks.get_cloned(src) ?? out.tracks[0].clone() } else { default_track(name.clone(), src) }
+    let tr = track_src.clone()
+    tr.name = name
+    tr.inst = .Some(idx)
+    out.tracks.push(tr)
+    let widened = widen_patterns_tracks(out.clone())
+    out.patterns = widened.patterns
+    let raw0 = raw_root_of(out.clone())
+    if raw0.is_object() {
+        let raw = ensure_raw_instruments(out.clone(), raw0)
+        let arr = jget(raw, "instruments")
+        let src_raw = if raw_item(arr, src).is_object() { raw_item(arr, src) } else { jempty_object() }
+        out.raw = .Some(jobj_set(raw, "instruments", jlist_set(arr, idx, src_raw)))
+    }
+    out
+}
+
+/// Remap a routing-graph endpoint id. Instrument ids look like `inst:N`;
+/// returns none when the endpoint points at the removed instrument.
+priv fn remap_inst_id(id: str, removed: u64) -> Option<str> {
+    if !std.text.starts_with(id.clone(), "inst:") {
+        return .Some(id.clone())
+    }
+    let parts = std.text.split(id.clone(), ":")
+    if parts.len() != 2 {
+        return .Some(id.clone())
+    }
+    let parsed = std.text.parse_u64(parts.get_cloned(1) ?? "") catch {
+        std.Malformed { .. } => return .Some(id.clone()),
+        std.Overflow { .. } => return .Some(id.clone()),
+    }
+    if parsed == removed {
+        .None
+    } else if parsed > removed {
+        .Some("inst:${parsed - 1}")
+    } else {
+        .Some(id.clone())
+    }
+}
+
+/// Remap a raw patch graph after one instrument is removed: drop its node and
+/// touching edges, and shift higher instrument indexes and ids down by one.
+priv fn remap_patch_graph(patch: std.json.Value, removed: u64) -> std.json.Value {
+    if !patch.is_object() {
+        return patch.clone()
+    }
+    let p = patch.clone()
+    let nodes = jget(p.clone(), "nodes")
+    if nodes.is_array() {
+        let out_nodes = std.buf.new<std.json.Value>()
+        let i: u64 = 0
+        while i < nodes.len() {
+            let node = raw_item(nodes.clone(), i)
+            if node.is_object() {
+                let kind = js(node.clone(), "kind", "")
+                let nidx = ju(node.clone(), "index", 0)
+                if !(kind == "instrument" && nidx == removed) {
+                    let n2 = if kind == "instrument" && nidx > removed {
+                        let shifted = jobj_set(node, "index", std.json.Value.from_u64(nidx - 1))
+                        jobj_set(shifted, "id", std.json.Value.Str { value: "inst:${nidx - 1}" })
+                    } else {
+                        node
+                    }
+                    out_nodes.push(n2)
+                }
+            } else {
+                out_nodes.push(node)
+            }
+            i += 1
+        }
+        p = jobj_set(p, "nodes", std.json.Value.List { items: out_nodes })
+    }
+    let edges = jget(p.clone(), "edges")
+    if edges.is_array() {
+        let out_edges = std.buf.new<std.json.Value>()
+        let i: u64 = 0
+        while i < edges.len() {
+            let edge = raw_item(edges.clone(), i)
+            if edge.is_object() {
+                let rf = remap_inst_id(js(edge.clone(), "from", ""), removed)
+                let rt = remap_inst_id(js(edge.clone(), "to", ""), removed)
+                if rf is .Some(from_id) {
+                    if rt is .Some(to_id) {
+                        let e1 = jobj_set(edge, "from", std.json.Value.Str { value: from_id })
+                        let e2 = jobj_set(e1, "to", std.json.Value.Str { value: to_id })
+                        out_edges.push(e2)
+                    }
+                }
+            } else {
+                out_edges.push(edge)
+            }
+            i += 1
+        }
+        p = jobj_set(p, "edges", std.json.Value.List { items: out_edges })
+    }
+    p
+}
+
+/// Remap or drop pattern automation curves that point at the removed voice.
+priv fn remap_raw_patterns_for_inst(root: std.json.Value, removed: u64) -> std.json.Value {
+    if !root.is_object() {
+        return root.clone()
+    }
+    let pats = jget(root.clone(), "patterns")
+    if !pats.is_array() {
+        return root.clone()
+    }
+    let new_pats = std.buf.new<std.json.Value>()
+    let pi: u64 = 0
+    while pi < pats.len() {
+        let pat = raw_item(pats.clone(), pi)
+        let pat2 = pat
+        if pat2.is_object() {
+            let curves = jget(pat2.clone(), "automation")
+            if curves.is_array() {
+                let new_curves = std.buf.new<std.json.Value>()
+                let ci: u64 = 0
+                while ci < curves.len() {
+                    let curve = raw_item(curves.clone(), ci)
+                    if curve.is_object() {
+                        let owner = ju(curve.clone(), "inst", 99999999)
+                        if owner != removed {
+                            let c2 = if owner > removed {
+                                jobj_set(curve, "inst", std.json.Value.from_u64(owner - 1))
+                            } else {
+                                curve
+                            }
+                            new_curves.push(c2)
+                        }
+                    } else {
+                        new_curves.push(curve)
+                    }
+                    ci += 1
+                }
+                pat2 = jobj_set(pat2, "automation", std.json.Value.List { items: new_curves })
+            }
+        }
+        new_pats.push(pat2)
+        pi += 1
+    }
+    jobj_set(root, "patterns", std.json.Value.List { items: new_pats })
+}
+
+/// Remap the sampler instrument stored on raw track freeze records.
+priv fn remap_raw_track_freezes(tracks: std.json.Value, removed: u64) -> std.json.Value {
+    if !tracks.is_array() {
+        return tracks.clone()
+    }
+    let out = std.buf.new<std.json.Value>()
+    let ti: u64 = 0
+    while ti < tracks.len() {
+        let track = raw_item(tracks.clone(), ti)
+        let t2 = track
+        if t2.is_object() {
+            let fz = jget(t2.clone(), "freeze")
+            if fz.is_object() {
+                let fi = ju(fz.clone(), "instrument", 99999999)
+                if fi == removed {
+                    t2 = jobj_remove(t2, "freeze")
+                } else if fi > removed {
+                    let fz2 = jobj_set(fz, "instrument", std.json.Value.from_u64(fi - 1))
+                    t2 = jobj_set(t2, "freeze", fz2)
+                }
+            }
+        }
+        out.push(t2)
+        ti += 1
+    }
+    std.json.Value.List { items: out }
+}
+
+/// Remove an instrument and clear or shift every cell, track, automation,
+/// routing-graph, default-instrument and freeze reference. Keeps at least one
+/// instrument.
+pub fn instrument_remove(s: Song, idx: u64) -> Song {
+    let out = s.clone()
+    if idx >= out.instruments.len() || out.instruments.len() <= 1 {
+        return out
+    }
+    let kept = Vec.new<Instrument>()
+    let i: u64 = 0
+    while i < out.instruments.len() {
+        if i != idx {
+            kept.push(out.instruments.get_cloned(i) ?? out.instruments[0].clone())
+        }
+        i += 1
+    }
+    out.instruments = kept
+    let t: u64 = 0
+    while t < out.tracks.len() {
+        let tr = out.tracks.get_cloned(t) ?? out.tracks[0].clone()
+        tr.inst = remap_inst(tr.inst, idx)
+        out.tracks[t] = tr
+        t += 1
+    }
+    let p: u64 = 0
+    while p < out.patterns.len() {
+        let pat = out.patterns.get_cloned(p) ?? Pattern { name: "", lines: 0, rows: Vec.new<Vec<Cell>>() }
+        let new_rows = Vec.new<Vec<Cell>>()
+        let r: u64 = 0
+        while r < pat.rows.len() {
+            let line = pat.rows.get_cloned(r) ?? Vec.new<Cell>()
+            let new_line = Vec.new<Cell>()
+            let c: u64 = 0
+            while c < line.len() {
+                let cell = line.get_cloned(c) ?? empty_cell()
+                cell.inst = remap_inst(cell.inst, idx)
+                new_line.push(cell)
+                c += 1
+            }
+            new_rows.push(new_line)
+            r += 1
+        }
+        out.patterns[p] = Pattern { name: pat.name.clone(), lines: pat.lines, rows: new_rows }
+        p += 1
+    }
+    let raw0 = raw_root_of(out.clone())
+    if raw0.is_object() {
+        let r2 = raw0.clone()
+        if jget(r2.clone(), "instruments").is_array() {
+            r2 = jobj_set(r2, "instruments", jlist_remove(jget(r2.clone(), "instruments"), idx))
+        }
+        r2 = remap_raw_patterns_for_inst(r2, idx)
+        if jget(r2.clone(), "patch").is_object() {
+            r2 = jobj_set(r2, "patch", remap_patch_graph(jget(r2.clone(), "patch"), idx))
+        }
+        if jget(r2.clone(), "tracks").is_array() {
+            r2 = jobj_set(r2, "tracks", remap_raw_track_freezes(jget(r2.clone(), "tracks"), idx))
+        }
+        if jget(r2.clone(), "defaultInst").is_number() {
+            let cur = ju(r2.clone(), "defaultInst", 0)
+            if cur == idx {
+                r2 = jobj_set(r2, "defaultInst", std.json.Value.from_u64(0))
+            } else if cur > idx {
+                r2 = jobj_set(r2, "defaultInst", std.json.Value.from_u64(cur - 1))
+            }
+        }
+        out.raw = .Some(r2)
+    }
+    out
+}
+
 priv fn raw_root_of(s: Song) -> std.json.Value {
     if s.raw is .Some(r) {
         r.clone()
@@ -1286,14 +2387,16 @@ priv fn is_written_key(kind: u64, key: str) -> bool {
         key == "name" || key == "voices" || key == "gain" || key == "pan" || key == "mute" || key == "solo" || key == "inst" || key == "swing" || key == "sends"
     } else if kind == 2 {
         key == "name" || key == "wave" || key == "attack" || key == "decay" || key == "sustain" || key == "release" || key == "gain" || key == "pan" || key == "cutoff" || key == "res" || key == "fmRatio" || key == "fmIndex"
-    } else {
+    } else if kind == 3 {
         key == "name" || key == "gain" || key == "pan" || key == "type" || key == "cutoff" || key == "res"
+    } else {
+        key == "name" || key == "lines" || key == "rows"
     }
 }
 
 /// Write every member of `raw` that the tracker does not write itself. `kind`
-/// is 0 for the song root, 1 for a track, 2 for an instrument and 3 for a
-/// return bus.
+/// is 0 for the song root, 1 for a track, 2 for an instrument, 3 for a return
+/// bus and 4 for a pattern.
 priv fn write_raw_extras(mut w: std.json.Writer, raw: std.json.Value, kind: u64) {
     if raw is std.json.Value.Object { keys, values } {
         let i: u64 = 0
@@ -1317,6 +2420,7 @@ pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
     let raw_returns = jget(raw_root, "returns")
     let raw_tracks = jget(raw_root, "tracks")
     let raw_instruments = jget(raw_root, "instruments")
+    let raw_patterns = jget(raw_root, "patterns")
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("title", s.title)
@@ -1558,6 +2662,7 @@ pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
                     r += 1
                 }
             })
+            write_raw_extras(mut w, raw_item(raw_patterns.clone(), p), 4)
             w.end_object()
             p += 1
         }
@@ -1682,7 +2787,8 @@ priv fn single(degree: f64, inst: u64, vol: f64, len: Option<i64>) -> Cell {
     }
 }
 
-priv fn cell_at(s: Song, p: u64, row: u64, track: u64) -> Cell {
+/// Read one cell from a pattern, returning an empty cell when out of range.
+pub fn cell_at(s: Song, p: u64, row: u64, track: u64) -> Cell {
     let pat = s.patterns.get_cloned(p) ?? Pattern { name: "", lines: 0, rows: Vec.new<Vec<Cell>>() }
     let line = pat.rows.get_cloned(row) ?? Vec.new<Cell>()
     line.get_cloned(track) ?? empty_cell()
@@ -2013,3 +3119,215 @@ test "pattern resize, add, duplicate and order append" {
     let once = order_append(empty, 1)
     assert once.order == [0, 1]
 }
+
+test "order move and remove at keep slots" {
+    let s = demo(12)
+    // order is [0, 0, 1, 0]: move the pattern 1 slot left, then right.
+    let left = order_move(s, 2, -1)
+    assert left.order == [0, 1, 0, 0]
+    let back = order_move(left, 1, 1)
+    assert back.order == [0, 0, 1, 0]
+    let edge = order_move(s, 0, -1)
+    assert edge.order == s.order
+    let last = order_move(s, 3, 1)
+    assert last.order == s.order
+    let removed = order_remove_at(s, 1)
+    assert removed.order == [0, 1, 0]
+    let single = order_remove_at(removed, 1)
+    assert single.order == [0, 0]
+    let bad = order_remove_at(single, 9)
+    assert bad.order == [0, 0]
+    let one = demo(12)
+    one.order = [0]
+    let kept = order_remove_at(one, 0)
+    assert kept.order == [0]
+    assert remap_inst(.Some(0), 1) == .Some(0)
+    assert remap_inst(.Some(1), 1) == .None
+    assert remap_inst(.Some(2), 1) == .Some(1)
+}
+
+test "instrument add, duplicate, remove and raw model edits" {
+    let base = from_drmi(to_drmi(demo(12))?)?
+    let added = instrument_add(base)
+    assert added.instruments.len() == 4
+    assert added.tracks.len() == 4
+    assert added.patterns[0].rows[0].len() == 4
+    assert added.patterns[1].rows.len() == added.patterns[1].lines
+    assert raw_len(added.clone(), "instruments") == 4
+    assert raw_len(added.clone(), "tracks") == 4
+    // New voice starts on the classic waveforms model (engine 8).
+    assert instrument_param_value(added.clone(), 3, 8) == 8.0
+    let up = adjust_instrument(added, 3, 8, 1)
+    assert instrument_param_value(up.clone(), 3, 8) == 9.0
+    assert up.instruments[3].wave == "saw"
+    assert instrument_param_value(up.clone(), 3, 15) == 0.0
+    let shaped = adjust_instrument(up, 3, 15, -1)
+    assert instrument_param_value(shaped.clone(), 3, 15) == 14.0
+    let param = adjust_instrument(shaped, 3, 16, 1)
+    let pv = instrument_param_value(param.clone(), 3, 16)
+    assert pv > 0.40 && pv < 0.42
+    // Harmonic bloom (shape 14) has ten parameters: fields 16..25.
+    let p9 = adjust_instrument(param.clone(), 3, 24, 1)
+    let v9 = instrument_param_value(p9.clone(), 3, 24)
+    assert v9 > 0.50 && v9 < 0.52
+    let p10 = adjust_instrument(param.clone(), 3, 25, 1)
+    let v10 = instrument_param_value(p10.clone(), 3, 25)
+    assert v10 > 0.30 && v10 < 0.32
+    assert instrument_param_value(param.clone(), 3, 26) > 0.0
+    // Wrap to Kepler First (shape 0): shape change resets to its defaults.
+    let kepler = adjust_instrument(param.clone(), 3, 15, 1)
+    assert instrument_param_value(kepler.clone(), 3, 15) == 0.0
+    let first = instrument_param_value(kepler.clone(), 3, 16)
+    assert first > 2.9 && first < 3.1
+    let kp = adjust_instrument(kepler, 3, 16, 1)
+    let kpv = instrument_param_value(kp.clone(), 3, 16)
+    assert kpv > 3.9 && kpv < 4.1
+    let kp_saved = from_drmi(to_drmi(kp)?)?
+    assert instrument_param_value(kp_saved, 3, 16) > 3.9
+    let saved = from_drmi(to_drmi(param.clone())?)?
+    assert instrument_param_value(saved.clone(), 3, 8) == 9.0
+    assert instrument_param_value(saved.clone(), 3, 15) == 14.0
+    let duped = instrument_duplicate(saved, 3)
+    assert duped.instruments.len() == 5
+    assert duped.tracks.len() == 5
+    assert duped.patterns[0].rows[0].len() == 5
+    assert raw_len(duped.clone(), "instruments") == 5
+    assert raw_len(duped.clone(), "tracks") == 5
+    assert instrument_param_value(duped.clone(), 4, 8) == 9.0
+    assert instrument_param_value(duped.clone(), 4, 15) == 14.0
+    let removed = instrument_remove(duped, 3)
+    assert removed.instruments.len() == 4
+    assert removed.tracks.len() == 5
+    assert removed.tracks[3].inst == .None
+    assert removed.tracks[4].inst == .Some(3)
+    assert raw_len(removed.clone(), "instruments") == 4
+    // The copy shifted down to index 3 and kept its model and vector.
+    assert instrument_param_value(removed.clone(), 3, 8) == 9.0
+    assert instrument_param_value(removed.clone(), 3, 15) == 14.0
+    let round = from_drmi(to_drmi(removed)?)?
+    assert round.instruments.len() == 4
+    assert instrument_param_value(round, 3, 8) == 9.0
+    // Remove the first instrument: cell references clear or shift.
+    let demo_raw = from_drmi(to_drmi(demo(12))?)?
+    let first_gone = instrument_remove(demo_raw, 0)
+    assert first_gone.instruments.len() == 2
+    assert cell_at(first_gone.clone(), 0, 0, 0).inst == .None
+    assert cell_at(first_gone.clone(), 0, 0, 1).inst == .Some(0)
+    assert cell_at(first_gone, 0, 0, 2).inst == .Some(1)
+    // Keep the last instrument: a one-voice song refuses removal.
+    let one = demo(12)
+    let kept = Vec.new<Instrument>()
+    kept.push(one.instruments.get_cloned(0) ?? one.instruments[0].clone())
+    one.instruments = kept
+    let refused = instrument_remove(one, 0)
+    assert refused.instruments.len() == 1
+}
+
+test "instrument wave and source helpers and info line" {
+    let s = demo(12)
+    assert s.instruments[0].wave == "saw"
+    let sine = set_instrument_wave(s.clone(), 0, "sine")
+    assert sine.instruments[0].wave == "sine"
+    let sample = set_instrument_source(sine.clone(), 0, "sample")
+    assert instrument_uses_sample(sample.clone(), 0)
+    assert !instrument_uses_sample(sine.clone(), 0)
+    let line = instrument_info_line(sample.clone(), 0)
+    assert line.contains("legacy wave table")
+    assert line.contains("source sample")
+    let kept = from_drmi(to_drmi(sample)?)?
+    assert instrument_uses_sample(kept, 0)
+}
+
+test "pattern automation round-trip and raw references after instrument remove" {
+    let text = "{\"title\":\"Auto\",\"bpm\":120,\"speed\":6,\"instruments\":[{\"name\":\"A\",\"wave\":\"saw\",\"zones\":[]},{\"name\":\"B\",\"wave\":\"sine\",\"zones\":[]}],\"tracks\":[{\"name\":\"T0\",\"inst\":0,\"freeze\":{\"instrument\":1}},{\"name\":\"T1\",\"inst\":1}],\"patterns\":[{\"name\":\"P\",\"lines\":2,\"rows\":[[{\"inst\":0},{\"inst\":1}],[{\"inst\":1},{\"inst\":0}]],\"automation\":[{\"inst\":1,\"target\":\"gain\",\"points\":[{\"row\":0,\"value\":0.2}]},{\"inst\":0,\"target\":\"pan\",\"points\":[]}]}],\"order\":[0],\"defaultInst\":1,\"patch\":{\"nodes\":[{\"id\":\"inst:1\",\"kind\":\"instrument\",\"index\":1},{\"id\":\"inst:0\",\"kind\":\"instrument\",\"index\":0},{\"id\":\"master\",\"kind\":\"master\"}],\"edges\":[{\"from\":\"inst:1\",\"to\":\"track:0\",\"gain\":1},{\"from\":\"inst:0\",\"to\":\"master\",\"gain\":1}]}}"
+    let s = from_drmi(text)?
+    assert s.instruments.len() == 2
+    assert pattern_automation_count(s.clone(), 0) == 2
+    assert instrument_automation_count(s.clone(), 1) == 1
+    assert instrument_automation_count(s.clone(), 0) == 1
+    assert total_automation_count(s.clone()) == 2
+    let rt = from_drmi(to_drmi(s.clone())?)?
+    assert pattern_automation_count(rt.clone(), 0) == 2
+    let dup = instrument_duplicate(rt.clone(), 0)
+    let root0 = raw_root_of(dup.clone())
+    let p0 = raw_item(jget(root0, "patterns"), 0)
+    assert jget(p0, "automation").len() == 2
+    let added = instrument_add(rt.clone())
+    let root1 = raw_root_of(added.clone())
+    let p1 = raw_item(jget(root1, "patterns"), 0)
+    assert jget(p1, "automation").len() == 2
+    // Remove A (index 0): B and everything that points at it shift down.
+    let first = instrument_remove(s.clone(), 0)
+    assert first.instruments.len() == 1
+    assert pattern_automation_count(first.clone(), 0) == 1
+    assert instrument_automation_count(first.clone(), 0) == 1
+    let fr = raw_root_of(first.clone())
+    let fc = raw_item(jget(raw_item(jget(fr.clone(), "patterns"), 0), "automation"), 0)
+    assert ju(fc, "inst", 9) == 0
+    let ft0 = raw_item(jget(fr.clone(), "tracks"), 0)
+    let ffz = jget(ft0, "freeze")
+    assert ffz.is_object()
+    assert ju(ffz, "instrument", 9) == 0
+    assert ju(fr.clone(), "defaultInst", 9) == 0
+    let fpatch = jget(fr.clone(), "patch")
+    let fnodes = jget(fpatch.clone(), "nodes")
+    assert fnodes.len() == 2
+    assert js(raw_item(fnodes, 0), "id", "") == "inst:0"
+    let fedges = jget(fpatch, "edges")
+    assert fedges.len() == 1
+    assert js(raw_item(fedges, 0), "from", "") == "inst:0"
+    // Remove B (index 1): its curve and freeze drop, A stays.
+    let second = instrument_remove(s, 1)
+    assert pattern_automation_count(second.clone(), 0) == 1
+    let sr = raw_root_of(second.clone())
+    let sc = raw_item(jget(raw_item(jget(sr.clone(), "patterns"), 0), "automation"), 0)
+    assert ju(sc, "inst", 9) == 0
+    let st0 = raw_item(jget(sr.clone(), "tracks"), 0)
+    assert !jget(st0, "freeze").is_object()
+    assert ju(sr.clone(), "defaultInst", 9) == 0
+    let spatch = jget(sr, "patch")
+    assert jget(spatch.clone(), "nodes").len() == 2
+    assert jget(spatch, "edges").len() == 1
+}
+
+test "raw mixer, clip, lane and video readers with fallbacks" {
+    let text = "{\"title\":\"Raw\",\"bpm\":120,\"speed\":6,\"masterGain\":0.8,\"swing\":0.2,\"tuning\":{\"type\":\"edo\",\"name\":\"12-EDO\",\"divisions\":12,\"rootHz\":440,\"periodCents\":1200},\"instruments\":[{\"name\":\"Sampler\",\"wave\":\"sine\",\"source\":\"sample\",\"plugin\":\"AUMIDISynth\",\"model\":{\"engine\":13,\"harmonics\":0,\"timbre\":0,\"morph\":0},\"vector\":{\"shape\":2,\"params\":[0.2,0.4]},\"zones\":[{\"sampleId\":\"s1\",\"lo\":0,\"hi\":127}]}],\"tracks\":[{\"name\":\"T\",\"gain\":0.8,\"pan\":0.5,\"inst\":0,\"sends\":[0.1,0.2],\"vca\":0}],\"returns\":[{\"name\":\"A\",\"gain\":0.5,\"pan\":0.5,\"type\":\"lowpass\",\"cutoff\":1200,\"res\":0.2},{\"name\":\"B\",\"type\":\"highpass\",\"cutoff\":1200},{\"name\":\"C\",\"type\":\"lowpass\",\"cutoff\":1200},{\"name\":\"D\",\"type\":\"lowpass\",\"cutoff\":1200}],\"patterns\":[{\"name\":\"P\",\"lines\":4,\"rows\":[[{}],[{}],[{}],[{}]],\"automation\":[{\"inst\":0,\"target\":\"gain\",\"points\":[]}]}],\"order\":[0],\"audioTracks\":[{\"name\":\"Audio 1\",\"gain\":0.9,\"mute\":true}],\"vcas\":[{\"name\":\"VCA 1\",\"gain\":0.9}],\"clips\":[{\"sampleId\":\"s1\",\"row\":2,\"rows\":8,\"gain\":0.75,\"track\":0,\"mode\":\"granular\",\"pitch\":12,\"stretch\":1.5}],\"video\":{\"name\":\"ref.mp4\",\"path\":\"/tmp/ref.mp4\",\"startRow\":4,\"offset\":1.5,\"audio\":true}}"
+    let s = from_drmi(text)?
+    assert audio_lane_count(s.clone()) == 1
+    let lane = audio_lane_view(s.clone(), 0)
+    assert lane.name == "Audio 1"
+    assert lane.mute
+    assert raw_bool_at(s.clone(), "audioTracks", 0, "mute", false)
+    assert vca_count(s.clone()) == 1
+    assert vca_view(s.clone(), 0).name == "VCA 1"
+    assert clip_count(s.clone()) == 1
+    let cv = clip_view(s.clone(), 0)
+    assert cv.sample_id == "s1"
+    assert cv.row == 2
+    assert cv.rows == 8
+    assert cv.mode == "granular"
+    assert cv.pitch == 12.0
+    assert cv.track == 0
+    assert has_video(s.clone())
+    assert video_layer_count(s.clone()) == 1
+    assert raw_top_str(s.clone(), "video", "name", "") == "ref.mp4"
+    assert raw_top_bool(s.clone(), "video", "audio", false)
+    assert raw_number_at(s.clone(), "tracks", 0, "vca", -1.0) == 0.0
+    assert raw_str_at(s.clone(), "tracks", 9, "name", "none") == "none"
+    assert raw_len(s.clone(), "missing") == 0
+    assert instrument_automation_count(s.clone(), 0) == 1
+    assert pattern_automation_count(s.clone(), 0) == 1
+    assert total_automation_count(s.clone()) == 1
+    let info = instrument_info_line(s.clone(), 0)
+    assert info.contains("Plaits engine 13")
+    assert info.contains("vector shape 2")
+    assert info.contains("zones 1")
+    assert info.contains("plugin AUMIDISynth")
+    assert info.contains("mod" ) == false
+    let mut_song = patch_raw_number(s.clone(), "vcas", 0, "gain", 0.4)
+    assert raw_number_at(mut_song.clone(), "vcas", 0, "gain", 0.0) == 0.4
+    assert vca_view(mut_song, 0).gain == 0.4
+    let muted = patch_raw_bool(s.clone(), "audioTracks", 0, "mute", false)
+    assert !raw_bool_at(muted, "audioTracks", 0, "mute", true)
+}
+

@@ -1,9 +1,10 @@
 /// Darumaz: a native desktop microtonal tracker written in Blood.
 ///
-/// The window has four views: Tracker, Chordomat, Snail Keys and Tuning.
-/// Projects are read and written as `.drmi` files. Rendering and playback use
-/// `edo-host` when it is installed (Plaits, vector shapes, samples, clips and
-/// hosted plugins), fall back to the Blood renderer, and play through `afplay`.
+/// The window has eight views: Pattern, Scroll, Arranger, Mixer, Chordomat,
+/// Snail Keys, Tuning and Sound. Projects are read and written as `.drmi`
+/// files. Rendering and playback use `edo-host` when it is installed (Plaits,
+/// vector shapes, samples, clips and hosted plugins), fall back to the Blood
+/// renderer, and play through `afplay`.
 namespace darumaz.gui
 
 @derive(Copy, Eq)
@@ -48,6 +49,51 @@ pub enum Msg {
     SpeedStep { dir: i64 },
     ToggleMute { track: u64 },
     ToggleSolo { track: u64 },
+    SelectInst { i: u64 },
+    InstAdd,
+    InstDup,
+    InstRemove,
+    InstParam { field: u64, dir: i64 },
+    InstWavePick { i: u64 },
+    InstSourceSample,
+    InstSourceOsc,
+    TrackGain { track: u64, dir: i64 },
+    TrackPan { track: u64, dir: i64 },
+    TrackSend { track: u64, send: u64, dir: i64 },
+    TrackVca { track: u64, dir: i64 },
+    MasterStep { dir: i64 },
+    SwingStep { dir: i64 },
+    ReturnGain { bus: u64, dir: i64 },
+    ReturnCut { bus: u64, dir: i64 },
+    ReturnRes { bus: u64, dir: i64 },
+    VcaGain { vca: u64, dir: i64 },
+    LaneGain { lane: u64, dir: i64 },
+    LaneMute { lane: u64 },
+    OrderMove { i: u64, dir: i64 },
+    OrderRemoveAt { i: u64 },
+    ClipGain { clip: u64, dir: i64 },
+    OpenInst { i: u64 },
+    TrackVoices { track: u64, dir: i64 },
+    TrackSwing { track: u64, dir: i64 },
+    TrackSoloSafe { track: u64 },
+    ReturnPan { bus: u64, dir: i64 },
+    RhythmPick { i: u64 },
+    EuclidTrack { dir: i64 },
+    EuclidPulse { dir: i64 },
+    EuclidSteps { dir: i64 },
+    EuclidRotate { dir: i64 },
+    EuclidNote { dir: i64 },
+    EuclidVol { dir: i64 },
+    EuclidAddLine,
+    EuclidClear,
+    EuclidFill,
+    Undo,
+    Redo,
+}
+
+struct Snapshot {
+    song: darumaz.song.Song
+    euclid: Vec<darumaz.euclid.EuclidLine>
 }
 
 pub struct App {
@@ -72,6 +118,11 @@ pub struct App {
     left_open: bool = true
     right_open: bool = true
     hover_key: i64 = -1
+    inst: u64 = 0
+    euclid: Vec<darumaz.euclid.EuclidLine>
+    euclid_sel: u64 = 0
+    undo: Vec<Snapshot>
+    redo: Vec<Snapshot>
 }
 
 // ---- colours (warm dark panel with the red Darumaz accent) -----------------
@@ -233,6 +284,245 @@ pub fn toggle_solo(s: darumaz.song.Song, i: u64) -> darumaz.song.Song {
     out
 }
 
+pub fn step_track_gain(s: darumaz.song.Song, i: u64, dir: i64) -> darumaz.song.Song {
+    let out = s.clone()
+    if i < out.tracks.len() {
+        let tr = out.tracks.get_cloned(i) ?? out.tracks[0].clone()
+        let v = tr.gain + dir.to_f64() * 0.05
+        tr.gain = if v < 0.0 { 0.0 } else if v > 1.5 { 1.5 } else { v }
+        out.tracks[i] = tr
+    }
+    out
+}
+
+pub fn step_track_pan(s: darumaz.song.Song, i: u64, dir: i64) -> darumaz.song.Song {
+    let out = s.clone()
+    if i < out.tracks.len() {
+        let tr = out.tracks.get_cloned(i) ?? out.tracks[0].clone()
+        let v = tr.pan + dir.to_f64() * 0.05
+        tr.pan = if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+        out.tracks[i] = tr
+    }
+    out
+}
+
+pub fn step_track_send(s: darumaz.song.Song, i: u64, send: u64, dir: i64) -> darumaz.song.Song {
+    let out = s.clone()
+    if i < out.tracks.len() {
+        let tr = out.tracks.get_cloned(i) ?? out.tracks[0].clone()
+        while tr.sends.len() <= send {
+            tr.sends.push(0.0)
+        }
+        let cur = tr.sends.get_cloned(send) ?? 0.0
+        let v = cur + dir.to_f64() * 0.05
+        tr.sends[send] = if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+        out.tracks[i] = tr
+    }
+    out
+}
+
+pub fn step_master(s: darumaz.song.Song, dir: i64) -> darumaz.song.Song {
+    let out = s.clone()
+    let v = out.master + dir.to_f64() * 0.05
+    out.master = if v < 0.0 { 0.0 } else if v > 1.5 { 1.5 } else { v }
+    out
+}
+
+pub fn step_swing(s: darumaz.song.Song, dir: i64) -> darumaz.song.Song {
+    let out = s.clone()
+    let v = out.swing + dir.to_f64() * 0.025
+    out.swing = if v < 0.0 { 0.0 } else if v > 0.75 { 0.75 } else { v }
+    out
+}
+
+pub fn step_return(s: darumaz.song.Song, bus: u64, field: u64, dir: i64) -> darumaz.song.Song {
+    let out = s.clone()
+    if bus < out.returns.len() {
+        let r = out.returns.get_cloned(bus) ?? out.returns[0].clone()
+        if field == 0 {
+            let v = r.gain + dir.to_f64() * 0.05
+            r.gain = if v < 0.0 { 0.0 } else if v > 1.5 { 1.5 } else { v }
+        } else if field == 1 {
+            let mul = if dir > 0 { 1.2 } else { 0.8333333333333334 }
+            let v = r.cutoff * mul
+            r.cutoff = if v < 20.0 { 20.0 } else if v > 20000.0 { 20000.0 } else { v }
+        } else if field == 2 {
+            let v = r.res + dir.to_f64() * 0.05
+            r.res = if v < 0.0 { 0.0 } else if v > 0.95 { 0.95 } else { v }
+        } else {
+            let v = r.pan + dir.to_f64() * 0.05
+            r.pan = if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+        }
+        out.returns[bus] = r
+    }
+    out
+}
+
+pub fn step_vca(s: darumaz.song.Song, idx: u64, dir: i64) -> darumaz.song.Song {
+    if idx >= darumaz.song.vca_count(s.clone()) {
+        return s.clone()
+    }
+    let cur = darumaz.song.raw_number_at(s.clone(), "vcas", idx, "gain", 1.0)
+    let v = cur + dir.to_f64() * 0.05
+    let clamped = if v < 0.0 { 0.0 } else if v > 1.5 { 1.5 } else { v }
+    darumaz.song.patch_raw_number(s, "vcas", idx, "gain", clamped)
+}
+
+pub fn step_lane_gain(s: darumaz.song.Song, idx: u64, dir: i64) -> darumaz.song.Song {
+    if idx >= darumaz.song.audio_lane_count(s.clone()) {
+        return s.clone()
+    }
+    let cur = darumaz.song.raw_number_at(s.clone(), "audioTracks", idx, "gain", 1.0)
+    let v = cur + dir.to_f64() * 0.05
+    let clamped = if v < 0.0 { 0.0 } else if v > 1.5 { 1.5 } else { v }
+    darumaz.song.patch_raw_number(s, "audioTracks", idx, "gain", clamped)
+}
+
+pub fn toggle_lane_mute(s: darumaz.song.Song, idx: u64) -> darumaz.song.Song {
+    if idx >= darumaz.song.audio_lane_count(s.clone()) {
+        return s.clone()
+    }
+    let cur = darumaz.song.raw_bool_at(s.clone(), "audioTracks", idx, "mute", false)
+    darumaz.song.patch_raw_bool(s, "audioTracks", idx, "mute", !cur)
+}
+
+pub fn step_track_vca(s: darumaz.song.Song, track: u64, dir: i64) -> darumaz.song.Song {
+    if track >= s.tracks.len() {
+        return s.clone()
+    }
+    let total = darumaz.song.vca_count(s.clone()).to_i64() + 1
+    if total <= 1 {
+        return s.clone()
+    }
+    let with_raw = darumaz.song.ensure_raw(s)
+    let cur = darumaz.song.raw_number_at(with_raw.clone(), "tracks", track, "vca", -1.0).to_i64() + 1
+    let raw = (cur + dir) % total
+    let next = if raw < 0 { raw + total } else { raw }
+    if next == 0 {
+        darumaz.song.patch_raw_number(with_raw, "tracks", track, "vca", -1.0)
+    } else {
+        darumaz.song.patch_raw_number(with_raw, "tracks", track, "vca", (next - 1).to_f64())
+    }
+}
+
+pub fn step_track_voices(s: darumaz.song.Song, track: u64, dir: i64) -> darumaz.song.Song {
+    let out = s.clone()
+    if track < out.tracks.len() {
+        let tr = out.tracks.get_cloned(track) ?? out.tracks[0].clone()
+        let raw = tr.voices.to_i64() + dir
+        tr.voices = if raw < 1 { 1 } else if raw > 16 { 16 } else { raw }.to_u64()
+        out.tracks[track] = tr
+    }
+    out
+}
+
+pub fn step_track_swing(s: darumaz.song.Song, track: u64, dir: i64) -> darumaz.song.Song {
+    let out = s.clone()
+    if track < out.tracks.len() {
+        let tr = out.tracks.get_cloned(track) ?? out.tracks[0].clone()
+        if dir == 0 {
+            tr.swing = .None
+        } else if tr.swing is .Some(cur) {
+            let v = cur + dir.to_f64() * 0.05
+            tr.swing = .Some(if v < 0.0 { 0.0 } else if v > 0.75 { 0.75 } else { v })
+        } else if dir > 0 {
+            tr.swing = .Some(0.0)
+        } else {
+            tr.swing = .Some(0.75)
+        }
+        out.tracks[track] = tr
+    }
+    out
+}
+
+pub fn toggle_track_solo_safe(s: darumaz.song.Song, track: u64) -> darumaz.song.Song {
+    if track >= s.tracks.len() {
+        return s.clone()
+    }
+    let cur = darumaz.song.raw_bool_at(s.clone(), "tracks", track, "soloSafe", false)
+    let with_raw = darumaz.song.ensure_raw(s)
+    darumaz.song.patch_raw_bool(with_raw, "tracks", track, "soloSafe", !cur)
+}
+
+pub fn effective_inst(s: darumaz.song.Song, track: u64) -> u64 {
+    if track < s.tracks.len() {
+        let tr = s.tracks.get_cloned(track) ?? s.tracks[0].clone()
+        if tr.inst is .Some(i) {
+            if i < s.instruments.len() {
+                return i
+            }
+        }
+    }
+    0
+}
+
+/// The names of Plaits' twenty-four engines, in engine-index order.
+pub fn plaits_engine_name(n: u64) -> str {
+    let names = ["Virtual analog VCF", "Phase distortion", "Six-op FM A", "Six-op FM B", "Six-op FM C", "Wave terrain", "String machine", "Chiptune", "Classic waveforms", "Waveshaping", "Two-operator FM", "Granular formant", "Harmonic additive", "Wavetable", "Chord", "Speech", "Swarm of saws", "Filtered noise", "Particle noise", "Inharmonic string", "Modal resonator", "Bass drum", "Snare drum", "Hi-hat"]
+    let i = if n < 24 { n } else { 0 }
+    names[i].clone()
+}
+
+/// The fifteen vector shapes, in shape-index order.
+pub fn vector_shape_name(n: u64) -> str {
+    let names = ["Kepler-Bouwkamp", "Sincos", "Line horizon", "Nyquist-Shannon", "Butterfly", "Spore garden", "Bubble raft", "Tropic rings", "Wirdo spirals", "Boing ball", "Radar sweep", "Fractal spiral", "Glyph writer", "Starfield", "Harmonic bloom"]
+    let i = if n < 15 { n } else { 0 }
+    names[i].clone()
+}
+
+/// The eight legacy waveform names of an instrument.
+pub fn wave_name(n: u64) -> str {
+    let names = ["saw", "sine", "triangle", "square", "pulse", "noise", "fm", "super"]
+    let i = if n < 8 { n } else { 0 }
+    names[i].clone()
+}
+
+/// Index of a waveform name in `wave_name`, or 0.
+pub fn wave_index(name: str) -> u64 {
+    let i: u64 = 0
+    while i < 8 {
+        if wave_name(i) == name {
+            return i
+        }
+        i += 1
+    }
+    0
+}
+
+pub fn step_clip_gain(s: darumaz.song.Song, clip: u64, dir: i64) -> darumaz.song.Song {
+    if clip >= darumaz.song.clip_count(s.clone()) {
+        return s.clone()
+    }
+    let cur = darumaz.song.raw_number_at(s.clone(), "clips", clip, "gain", 1.0)
+    let v = cur + dir.to_f64() * 0.05
+    let clamped = if v < 0.0 { 0.0 } else if v > 1.5 { 1.5 } else { v }
+    darumaz.song.patch_raw_number(s, "clips", clip, "gain", clamped)
+}
+
+pub fn inst_param_label(field: u64) -> str {
+    if field == 0 { "Attack" }
+    else if field == 1 { "Decay" }
+    else if field == 2 { "Sustain" }
+    else if field == 3 { "Release" }
+    else if field == 4 { "Cutoff" }
+    else if field == 5 { "Resonance" }
+    else if field == 6 { "Gain" }
+    else if field == 7 { "Pan" }
+    else if field == 8 { "Engine" }
+    else if field == 9 { "Harmonics" }
+    else if field == 10 { "Timbre" }
+    else if field == 11 { "Morph" }
+    else if field == 12 { "AUX" }
+    else if field == 13 { "Model decay" }
+    else if field == 14 { "Colour" }
+    else if field == 15 { "Vector shape" }
+    else if field >= 16 && field <= 25 { "Vector param ${field - 15}" }
+    else if field == 26 { "FM ratio" }
+    else if field == 27 { "FM index" }
+    else if field == 28 { "Glide" }
+    else { "Mono" }
+}
+
 fn home_dir() -> str needs { std.sys.Env } {
     std.sys.Env.var("HOME") ?? "/tmp"
 }
@@ -264,6 +554,11 @@ fn new_app() -> App needs { std.sys.Env } {
         left_open: true,
         right_open: true,
         hover_key: -1,
+        inst: 0,
+        euclid: darumaz.euclid.seed_lines(3, root.to_f64(), 31),
+        euclid_sel: 0,
+        undo: Vec.new<Snapshot>(),
+        redo: Vec.new<Snapshot>(),
     }
 }
 
@@ -505,6 +800,12 @@ fn draw_inspector(s: App, mut v: ui.View<Msg>) {
             v.label_styled(pat_line, body_st)
             v.label_styled("Tuning", section_st)
             v.label_styled("${tune.name} · ${tune.divisions} per period", body_st)
+            let iidx = effective_inst(s.song.clone(), s.track)
+            let ins = s.song.instruments.get_cloned(iidx) ?? s.song.instruments[0].clone()
+            v.label_styled("Instrument (this track)", section_st)
+            v.label_styled("${ins.name} · wave ${ins.wave}", info_st)
+            v.label_styled(darumaz.song.instrument_info_line(s.song.clone(), iidx), body_st)
+            ui.kit.button(mut v, "open_sound", "Open Sound editor ›", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OpenInst { i: iidx })
         })
     })
 }
@@ -530,6 +831,8 @@ fn draw_header(s: App, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "new", "New demo", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .NewDemo)
             ui.kit.button(mut v, "open", "Open", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Open)
             ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Save)
+            ui.kit.button(mut v, "undo", "Undo", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Undo)
+            ui.kit.button(mut v, "redo", "Redo", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Redo)
             ui.kit.button(mut v, "render", "Render WAV", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Render)
             ui.kit.button(mut v, "play", if s.playing { "Play again" } else { "Play" }, ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, .Play)
             ui.kit.button(mut v, "stop", "Stop", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Stop)
@@ -1037,6 +1340,972 @@ fn draw_tuning(s: App, mut v: ui.View<Msg>) {
     })
 }
 
+fn track_ink(i: u64, audible: bool) -> ui.Color {
+    if !audible {
+        ui.Color.from_rgb(0x5a4a4eu32, 1.0)
+    } else if i == 0 {
+        c_accent()
+    } else if i == 1 {
+        c_accent2()
+    } else if i == 2 {
+        ui.Color.from_rgb(0x6fb3d2u32, 1.0)
+    } else if i == 3 {
+        ui.Color.from_rgb(0x8fcf8au32, 1.0)
+    } else {
+        ui.Color.from_rgb(0xc79be0u32, 1.0)
+    }
+}
+
+pub fn any_track_solo(s: darumaz.song.Song) -> bool {
+    let i: u64 = 0
+    while i < s.tracks.len() {
+        let tr = s.tracks.get_cloned(i) ?? s.tracks[0].clone()
+        if tr.solo {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// A compact instrument side panel for Scroll: the current track's voice,
+/// quick engine and gain buttons, and a link to the full Sound editor.
+fn draw_inst_side(s: App, mut v: ui.View<Msg>, idx: u64) {
+    let ins = s.song.instruments.get_cloned(idx) ?? s.song.instruments[0].clone()
+    let info = darumaz.song.instrument_info_line(s.song.clone(), idx)
+    let engine_v = darumaz.song.instrument_param_value(s.song.clone(), idx, 8)
+    let eng = engine_v.to_u64()
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border: .Some(c_line())
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(12.0)
+    })
+    let section_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(c_muted()) })
+    let info_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    v.col("scroll_inst_panel", ui.Box { w: .Fixed { pt: 250.0 }, h: .Fill, gap: 7.0, style: panel_st }, |mut v| {
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            v.label_styled("Track instrument", section_st)
+            v.spacer("sp", .Fill, .Hug)
+            ui.kit.button(mut v, "hide_side", "Hide ›", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ToggleRightPanel)
+        })
+        v.scroll("side_scroll", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }, |mut v| {
+            v.label_styled("${ins.name} · ${ins.wave}", info_st)
+            v.label_styled("Engine $eng: ${plaits_engine_name(eng)}", body_st)
+            v.label_styled(info, body_st)
+            v.label_styled("Plaits engine", section_st)
+            v.row("eng_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                ui.kit.button(mut v, "eng_dn", "Engine -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstParam { field: 8, dir: -1 })
+                ui.kit.button(mut v, "eng_up", "Engine +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstParam { field: 8, dir: 1 })
+            })
+            v.label_styled("Voice", section_st)
+            v.row("gain_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                ui.kit.button(mut v, "gain_dn", "Gain -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstParam { field: 6, dir: -1 })
+                ui.kit.button(mut v, "gain_up", "Gain +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstParam { field: 6, dir: 1 })
+            })
+            v.row("cut_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                ui.kit.button(mut v, "cut_dn", "Cutoff -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstParam { field: 4, dir: -1 })
+                ui.kit.button(mut v, "cut_up", "Cutoff +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstParam { field: 4, dir: 1 })
+            })
+            v.label_styled("Track ${s.track + 1} · pattern ${s.pattern + 1}", body_st)
+            ui.kit.button(mut v, "open_sound", "Open Sound editor ›", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, .OpenInst { i: idx })
+        })
+    })
+}
+
+// ---- Piano Scroll view -----------------------------------------------------
+
+fn draw_scroll(s: App, mut v: ui.View<Msg>) {
+    if s.song.patterns.len() == 0 {
+        return
+    }
+    let pi = if s.pattern < s.song.patterns.len() { s.pattern } else { 0 }
+    let pat = s.song.patterns.get_cloned(pi) ?? s.song.patterns[0].clone()
+    let lines = if pat.lines == 0 { 16 } else { pat.lines }
+    let rows = pat.rows.clone()
+    let ntracks = s.song.tracks.len()
+    let tune = s.song.tuning.clone()
+    let sel_row = s.row
+    let sel_track = s.track
+    let root = s.root.to_f64()
+    let lo = root - 12.0
+    let hi = root + 12.0
+    let r0: u64 = 0
+    while r0 < rows.len() {
+        let line = rows.get_cloned(r0) ?? Vec.new<darumaz.song.Cell>()
+        let c0: u64 = 0
+        while c0 < line.len() {
+            let cell = line.get_cloned(c0) ?? darumaz.song.empty_cell()
+            if cell.note is .Some(n) {
+                if n >= 0.0 {
+                    if n < lo { lo = n }
+                    if n > hi { hi = n }
+                }
+            }
+            let k0: u64 = 0
+            while k0 < cell.chord.len() {
+                let n = cell.chord.get_cloned(k0) ?? 0.0
+                if n < lo { lo = n }
+                if n > hi { hi = n }
+                k0 += 1
+            }
+            c0 += 1
+        }
+        r0 += 1
+    }
+    lo -= 2.0
+    hi += 2.0
+    if hi - lo < 12.0 {
+        let mid = (lo + hi) * 0.5
+        lo = mid - 6.0
+        hi = mid + 6.0
+    }
+    let any_solo = any_track_solo(s.song.clone())
+    let audible = Vec.new<bool>()
+    let ti: u64 = 0
+    while ti < ntracks {
+        let tr = s.song.tracks.get_cloned(ti) ?? s.song.tracks[0].clone()
+        audible.push(!tr.mute && (!any_solo || tr.solo))
+        ti += 1
+    }
+
+    let info_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
+    let head_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(c_muted()) })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_bg())
+        border: .Some(c_line())
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(8.0)
+    })
+    let summary = "Piano Scroll · pattern ${pi + 1}: ${pat.name} · ${lines} rows · range ${darumaz.tuning.fixed(lo + 2.0, 1)}..${darumaz.tuning.fixed(hi - 2.0, 1)} degrees"
+
+    let rows_paint = rows.clone()
+    let rows_hit = rows.clone()
+    let audible_paint = audible.clone()
+    let lo_p = lo
+    let hi_p = hi
+    let lines_f = lines.to_f32()
+
+    v.col("scroll_view", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+        v.row("scroll_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            v.label_styled(summary, info_st)
+            v.spacer("sp", .Fill, .Hug)
+            ui.kit.button(mut v, "pat_prev", "Prev", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .PatternStep { dir: -1 })
+            ui.kit.button(mut v, "pat_next", "Next", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .PatternStep { dir: 1 })
+            ui.kit.button(mut v, "rows_dn", "Rows -4", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .RowsStep { dir: -4 })
+            ui.kit.button(mut v, "rows_up", "Rows +4", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .RowsStep { dir: 4 })
+        })
+        v.row("scroll_tools", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            ui.kit.button(mut v, "s_bpm_dn", "BPM -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .BpmStep { dir: -1 })
+            ui.kit.button(mut v, "s_bpm_up", "BPM +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .BpmStep { dir: 1 })
+            ui.kit.button(mut v, "s_spd_dn", "Speed -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SpeedStep { dir: -1 })
+            ui.kit.button(mut v, "s_spd_up", "Speed +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SpeedStep { dir: 1 })
+            ui.kit.button(mut v, "s_sw_dn", "Swing -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SwingStep { dir: -1 })
+            ui.kit.button(mut v, "s_sw_up", "Swing +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SwingStep { dir: 1 })
+            v.spacer("sp2", .Fill, .Hug)
+            ui.kit.button(mut v, "s_note_dn", "Note -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .NoteStep { dir: -1 })
+            ui.kit.button(mut v, "s_note_up", "Note +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .NoteStep { dir: 1 })
+            ui.kit.button(mut v, "s_fx", "FX +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .FxCycle { dir: 1 })
+            ui.kit.button(mut v, "s_clear", "Clear", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ClearCell)
+        })
+        v.row("scroll_body", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+            v.col("scroll_main", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
+                v.col("scroll_canvas_panel", ui.Box { w: .Fill, h: .Fixed { pt: 492.0 }, style: panel_st }, |mut v| {
+                    v.canvas("scroll_canvas", ui.Size { w: 760.0, h: 484.0 }, |mut c, _| {
+                        let plot_w: f32 = 744.0
+                        let plot_h: f32 = 408.0
+                        let x0: f32 = 8.0
+                        let top: f32 = 14.0
+                        let span = hi_p - lo_p
+                        let grid = ui.canvas.StrokeStyle { width: 1.0, ink: c_line() }
+                        // Pitch guides (denser for small ranges).
+                        let step_d = if span > 36.0 { 4 } else if span > 18.0 { 2 } else { 1 }
+                        let d0 = lo_p.to_i64()
+                        let d1 = hi_p.to_i64()
+                        let d = d0
+                        while d <= d1 {
+                            let off = d - d0
+                            if off % step_d == 0 {
+                                let yy = top + ((hi_p - d.to_f64()) / span).to_f32() * plot_h
+                                c.line(ui.canvas.Pt.new(x0, yy), ui.canvas.Pt.new(x0 + plot_w, yy), grid)
+                            }
+                            d += 1
+                        }
+                        // Beat and row guides.
+                        let row_step: u64 = if lines > 64 { 8 } else { 4 }
+                        let rg: u64 = 0
+                        while rg <= lines {
+                            let gx = x0 + (rg.to_f32() / lines_f) * plot_w
+                            c.line(ui.canvas.Pt.new(gx, top), ui.canvas.Pt.new(gx, top + plot_h), grid)
+                            rg += row_step
+                        }
+                        let row_w = plot_w / lines_f
+                        let thick_raw = (plot_h / span.to_f32()) * 0.8
+                        let thick = if thick_raw < 4.0 { 4.0 } else if thick_raw > 12.0 { 12.0 } else { thick_raw }
+                        // Notes, chords and the selected cell.
+                        let rp: u64 = 0
+                        while rp < lines_f.to_u64() {
+                            let line = rows_paint.get_cloned(rp) ?? Vec.new<darumaz.song.Cell>()
+                            let cp: u64 = 0
+                            while cp < ntracks {
+                                let cell = line.get_cloned(cp) ?? darumaz.song.empty_cell()
+                                let aud = audible_paint.get_cloned(cp) ?? true
+                                let ink = track_ink(cp, aud)
+                                if rp == sel_row && cp == sel_track {
+                                    ink = c_white_key()
+                                }
+                                let bx = x0 + (rp.to_f32() / lines_f) * plot_w
+                                let bw_raw = row_w * 0.86
+                                let bw = if bw_raw < 2.5 { 2.5 } else { bw_raw }
+                                if cell.note is .Some(n) {
+                                    if n >= 0.0 {
+                                        let yy = top + ((hi_p - n) / span).to_f32() * plot_h
+                                        c.line(ui.canvas.Pt.new(bx + 1.0, yy), ui.canvas.Pt.new(bx + bw, yy), ui.canvas.StrokeStyle { width: thick, ink: ink })
+                                    }
+                                }
+                                let kk: u64 = 0
+                                while kk < cell.chord.len() {
+                                    let n = cell.chord.get_cloned(kk) ?? 0.0
+                                    let yy = top + ((hi_p - n) / span).to_f32() * plot_h
+                                    let ct = if thick > 6.0 { thick - 2.0 } else { thick }
+                                    c.line(ui.canvas.Pt.new(bx + 1.0, yy), ui.canvas.Pt.new(bx + bw, yy), ui.canvas.StrokeStyle { width: ct, ink: ink })
+                                    kk += 1
+                                }
+                                // Velocity lane.
+                                if cell.note is .Some(n) {
+                                    if n >= 0.0 {
+                                        let vol = cell.vol ?? 48.0
+                                        let vf = if vol < 1.0 { 0.1 } else if vol > 64.0 { 1.0 } else { vol / 64.0 }
+                                        let vh = 6.0 + vf.to_f32() * 34.0
+                                        let vx = bx + if bw * 0.5 < 1.25 { 1.25 } else { bw * 0.5 }
+                                        let vink = if rp == sel_row && cp == sel_track { c_white_key() } else { track_ink(cp, aud) }
+                                        c.line(ui.canvas.Pt.new(vx, 470.0), ui.canvas.Pt.new(vx, 470.0 - vh), ui.canvas.StrokeStyle { width: 3.0, ink: vink })
+                                    }
+                                }
+                                cp += 1
+                            }
+                            rp += 1
+                        }
+                        // Selected row cursor.
+                        let cx = x0 + ((sel_row.to_f32() + 0.5) / lines_f) * plot_w
+                        c.line(ui.canvas.Pt.new(cx, top), ui.canvas.Pt.new(cx, 474.0), ui.canvas.StrokeStyle { width: 1.5, ink: c_accent() })
+                        c.line(ui.canvas.Pt.new(x0, 474.0), ui.canvas.Pt.new(x0 + plot_w, 474.0), ui.canvas.StrokeStyle { width: 1.0, ink: c_line() })
+                    })
+                    v.on_input(|move ev| {
+                        if ev.kind is .Down { button: .Left, .. } {
+                            if ev.x >= 8.0 && ev.x <= 752.0 && ev.y >= 0.0 && ev.y <= 484.0 {
+                                let frac = (ev.x - 8.0) / 744.0
+                                if frac < 0.0 || frac > 1.0 {
+                                    return .Pass
+                                }
+                                let raw_r = (frac * lines.to_f32()).to_i64()
+                                let rr = raw_r
+                                if rr < 0 { rr = 0 }
+                                if rr >= lines.to_i64() { rr = lines.to_i64() - 1 }
+                                let chosen = sel_track
+                                if ev.y >= 14.0 && ev.y <= 422.0 {
+                                    let t = ((ev.y - 14.0) / 408.0).to_f64()
+                                    let target = hi_p - t * (hi_p - lo_p)
+                                    let line = rows_hit.get_cloned(rr.to_u64()) ?? Vec.new<darumaz.song.Cell>()
+                                    let best: i64 = -1
+                                    let bestd = 1.25
+                                    let ck: u64 = 0
+                                    while ck < ntracks {
+                                        let cell = line.get_cloned(ck) ?? darumaz.song.empty_cell()
+                                        if cell.note is .Some(n) {
+                                            if n >= 0.0 {
+                                                let diff = n - target
+                                                let dist = if diff < 0.0 { -diff } else { diff }
+                                                if dist < bestd {
+                                                    bestd = dist
+                                                    best = ck.to_i64()
+                                                }
+                                            }
+                                        }
+                                        let cj: u64 = 0
+                                        while cj < cell.chord.len() {
+                                            let n = cell.chord.get_cloned(cj) ?? 0.0
+                                            let diff = n - target
+                                            let dist = if diff < 0.0 { -diff } else { diff }
+                                            if dist < bestd {
+                                                bestd = dist
+                                                best = ck.to_i64()
+                                            }
+                                            cj += 1
+                                        }
+                                        ck += 1
+                                    }
+                                    if best >= 0 && best.to_u64() < ntracks {
+                                        chosen = best.to_u64()
+                                    }
+                                }
+                                return .Send(.SelectCell { row: rr.to_u64(), track: chosen })
+                            }
+                        }
+                        .Pass
+                    })
+                })
+                v.label_styled("Time runs left to right; pitch runs bottom to top. Click a note lane to select its row and track. The bottom strip shows note velocity (volume column or 48).", head_st)
+            })
+            if s.right_open {
+                draw_inst_side(s, mut v, effective_inst(s.song.clone(), s.track))
+            } else {
+                draw_right_strip(mut v, "‹ Voice")
+            }
+        })
+    })
+}
+
+// ---- Arranger view ---------------------------------------------------------
+
+fn draw_arranger(s: App, mut v: ui.View<Msg>) {
+    let order = s.song.order.clone()
+    let pats = s.song.patterns.clone()
+    let slots = darumaz.song.play_order(s.song.clone())
+    let total_rows = darumaz.song.order_rows(s.song.clone())
+    let secs = darumaz.song.order_seconds(s.song.clone())
+    let clip_n = darumaz.song.clip_count(s.song.clone())
+    let has_vid = darumaz.song.has_video(s.song.clone())
+    let vid_layers = darumaz.song.video_layer_count(s.song.clone())
+    let tempo = s.song.tempo_lane.clone()
+    let lane_n = darumaz.song.audio_lane_count(s.song.clone())
+    let auto_n = darumaz.song.total_automation_count(s.song.clone())
+    let vid_start = darumaz.song.raw_top_number(s.song.clone(), "video", "startRow", 0.0)
+
+    // Extract plain numbers for the timeline paint closure.
+    let slot_lines = Vec.new<u64>()
+    let slot_pats = Vec.new<u64>()
+    let si: u64 = 0
+    while si < slots.len() {
+        let p = slots.get_cloned(si) ?? 0
+        let ln = if p < pats.len() {
+            let pat = pats.get_cloned(p) ?? pats[0].clone()
+            if pat.lines == 0 { 1 } else { pat.lines }
+        } else { 1 }
+        slot_lines.push(ln)
+        slot_pats.push(p)
+        si += 1
+    }
+    let clip_starts = Vec.new<f64>()
+    let clip_ends = Vec.new<f64>()
+    let ci: u64 = 0
+    while ci < clip_n {
+        let cv = darumaz.song.clip_view(s.song.clone(), ci)
+        clip_starts.push(cv.row.to_f64())
+        clip_ends.push((cv.row + cv.rows).to_f64())
+        ci += 1
+    }
+    let tempo_rows = Vec.new<f64>()
+    let tpi: u64 = 0
+    while tpi < tempo.len() {
+        let tp = tempo.get_cloned(tpi) ?? darumaz.song.TempoPoint { row: 0.0, bpm: 120.0 }
+        tempo_rows.push(tp.row)
+        tpi += 1
+    }
+    let total_f = if total_rows == 0 { 64.0 } else { total_rows.to_f64() }
+    let sel_p = s.pattern
+
+    let info_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
+    let head_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(c_muted()) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_bg())
+        border: .Some(c_line())
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(10.0)
+    })
+
+    v.col("arranger", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+        v.row("arr_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            v.label_styled("Arranger · ${slots.len()} order slots · $total_rows rows · ${darumaz.tuning.fixed(secs, 2)} s · ${s.song.title}", info_st)
+            v.spacer("sp", .Fill, .Hug)
+            ui.kit.button(mut v, "a_bpm_dn", "BPM -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .BpmStep { dir: -1 })
+            ui.kit.button(mut v, "a_bpm_up", "BPM +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .BpmStep { dir: 1 })
+            ui.kit.button(mut v, "a_spd_dn", "Speed -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SpeedStep { dir: -1 })
+            ui.kit.button(mut v, "a_spd_up", "Speed +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SpeedStep { dir: 1 })
+            ui.kit.button(mut v, "a_sw_dn", "Swing -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SwingStep { dir: -1 })
+            ui.kit.button(mut v, "a_sw_up", "Swing +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SwingStep { dir: 1 })
+        })
+        v.row("arr_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
+            v.col("arr_left", ui.Box { w: .Fixed { pt: 370.0 }, h: .Fill, gap: 6.0 }, |mut v| {
+                v.row("ord_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    v.label_styled("Order list", head_st)
+                    v.spacer("sp", .Fill, .Hug)
+                    ui.kit.button(mut v, "ord_add", "Add current", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OrderAdd)
+                    ui.kit.button(mut v, "ord_drop", "Drop last", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .OrderRemove)
+                })
+                v.scroll("ord_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
+                    let oi: u64 = 0
+                    while oi < slots.len() {
+                        let p = slots.get_cloned(oi) ?? 0
+                        let pname = if p < pats.len() { (pats.get_cloned(p) ?? pats[0].clone()).name.clone() } else { "?".clone() }
+                        let plines = if p < pats.len() { (pats.get_cloned(p) ?? pats[0].clone()).lines } else { 0 }
+                        let kind: ui.kit.ButtonKind = if p == sel_p { .Primary } else { .Secondary }
+                        v.row_ix(oi, ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                            ui.kit.button(mut v, "pick", "${oi + 1}. $pname ($plines)", ui.kit.ButtonStyle { kind: kind, size: .Sm }, .Dark, .OrderPick { i: oi })
+                            ui.kit.button(mut v, "left", "◀", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .OrderMove { i: oi, dir: -1 })
+                            ui.kit.button(mut v, "right", "▶", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .OrderMove { i: oi, dir: 1 })
+                            ui.kit.button(mut v, "del", "×", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .OrderRemoveAt { i: oi })
+                        })
+                        oi += 1
+                    }
+                })
+                v.label_styled("Order slots play top to bottom. Use ◀ ▶ to move a slot, × to remove it, and Pick to open its pattern.", body_st)
+            })
+            v.col("arr_right", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+                v.col("timeline_panel", ui.Box { w: .Fill, h: .Fixed { pt: 150.0 }, style: panel_st }, |mut v| {
+                    v.canvas("arr_canvas", ui.Size { w: 660.0, h: 128.0 }, |mut c, _| {
+                        let x0: f32 = 10.0
+                        let w_avail: f32 = 640.0
+                        let base_y: f32 = 50.0
+                        let guide = ui.canvas.StrokeStyle { width: 1.0, ink: c_line() }
+                        c.line(ui.canvas.Pt.new(x0, base_y), ui.canvas.Pt.new(x0 + w_avail, base_y), guide)
+                        let at: f64 = 0.0
+                        let bi: u64 = 0
+                        while bi < slot_lines.len() {
+                            let ln = (slot_lines.get_cloned(bi) ?? 1).to_f64()
+                            let p = slot_pats.get_cloned(bi) ?? 0
+                            let xa = x0 + (at / total_f).to_f32() * w_avail
+                            let xb = x0 + ((at + ln) / total_f).to_f32() * w_avail
+                            let ink = if p == sel_p {
+                                c_white_key()
+                            } else if bi % 2 == 0 {
+                                c_accent()
+                            } else {
+                                c_accent2()
+                            }
+                            let xm0 = xa + 1.5
+                            let xm1 = if xb - 1.5 > xm0 { xb - 1.5 } else { xm0 + 0.5 }
+                            c.line(ui.canvas.Pt.new(xm0, base_y), ui.canvas.Pt.new(xm1, base_y), ui.canvas.StrokeStyle { width: 30.0, ink: ink })
+                            c.line(ui.canvas.Pt.new(xa, 8.0), ui.canvas.Pt.new(xa, 104.0), guide)
+                            at += ln
+                            bi += 1
+                        }
+                        // Audio clips lane (blue).
+                        let ck: u64 = 0
+                        while ck < clip_starts.len() && ck < clip_ends.len() {
+                            let rs = clip_starts.get_cloned(ck) ?? 0.0
+                            let re = clip_ends.get_cloned(ck) ?? 0.0
+                            let xa = x0 + (rs / total_f).to_f32() * w_avail
+                            let xb = x0 + (re / total_f).to_f32() * w_avail
+                            let xm1 = if xb > xa + 1.0 { xb } else { xa + 1.0 }
+                            c.line(ui.canvas.Pt.new(xa, 22.0), ui.canvas.Pt.new(xm1, 22.0), ui.canvas.StrokeStyle { width: 8.0, ink: ui.Color.from_rgb(0x6fb3d2u32, 1.0) })
+                            ck += 1
+                        }
+                        // Video lane (purple): from the video's start row to the end.
+                        if has_vid {
+                            let vraw = x0 + (vid_start / total_f).to_f32() * w_avail
+                            let vx = if vraw < x0 { x0 } else if vraw > x0 + w_avail - 2.0 { x0 + w_avail - 2.0 } else { vraw }
+                            c.line(ui.canvas.Pt.new(vx, 84.0), ui.canvas.Pt.new(x0 + w_avail, 84.0), ui.canvas.StrokeStyle { width: 10.0, ink: ui.Color.from_rgb(0xc79be0u32, 1.0) })
+                        }
+                        // Tempo markers.
+                        let tk: u64 = 0
+                        while tk < tempo_rows.len() {
+                            let tr = tempo_rows.get_cloned(tk) ?? 0.0
+                            let tx = x0 + (tr / total_f).to_f32() * w_avail
+                            c.line(ui.canvas.Pt.new(tx, 100.0), ui.canvas.Pt.new(tx, 118.0), ui.canvas.StrokeStyle { width: 2.0, ink: c_accent2() })
+                            tk += 1
+                        }
+                    })
+                })
+                let vid_line = if has_vid {
+                    "Video: ${darumaz.song.raw_top_str(s.song.clone(), "video", "name", "reference")} · start row ${darumaz.song.raw_top_number(s.song.clone(), "video", "startRow", 0.0).to_u64()} · offset ${darumaz.tuning.fixed(darumaz.song.raw_top_number(s.song.clone(), "video", "offset", 0.0), 2)} s · audio ${darumaz.song.raw_top_bool(s.song.clone(), "video", "audio", false)} · layers $vid_layers"
+                } else {
+                    "Video: none (add a reference video in the Tauri app; its place on the timeline shows here)"
+                }
+                v.label_styled(vid_line, body_st)
+                v.label_styled("Timeline: pattern blocks (white = selected pattern), blue = audio clips, purple = video, amber ticks = tempo changes", head_st)
+                v.label_styled("Audio lanes: $lane_n · clips: $clip_n · automation curves: $auto_n · clips and lanes can hold frozen tracks and recordings", head_st)
+                v.label_styled("Audio clips", head_st)
+                v.scroll("clip_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 120.0 }, gap: 4.0 }, |mut v| {
+                    if clip_n == 0 {
+                        v.label_styled("No audio clips in this project.", body_st)
+                    }
+                    let cj: u64 = 0
+                    while cj < clip_n {
+                        let cv = darumaz.song.clip_view(s.song.clone(), cj)
+                        let lbl = "${cv.sample_id} · rows ${cv.row + 1}–${cv.row + cv.rows} · lane ${cv.track + 1} · ${cv.mode} · pitch ${darumaz.tuning.fixed(cv.pitch, 0)}c · stretch ${darumaz.tuning.fixed(cv.stretch, 2)}× · gain ${darumaz.tuning.fixed(cv.gain, 2)}"
+                        v.row_ix(cj, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                            v.text_box("clip", lbl, .Fill, .Hug, info_st)
+                            ui.kit.button(mut v, "cg_dn", "Gain -", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ClipGain { clip: cj, dir: -1 })
+                            ui.kit.button(mut v, "cg_up", "Gain +", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ClipGain { clip: cj, dir: 1 })
+                        })
+                        cj += 1
+                    }
+                })
+                v.label_styled("Tempo lane", head_st)
+                v.scroll("tempo_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 70.0 }, gap: 3.0 }, |mut v| {
+                    let tp0 = if tempo.len() == 0 { 0 } else { tempo.len() }
+                    if tp0 == 0 {
+                        v.label_styled("No tempo changes. Song tempo ${darumaz.tuning.fixed(s.song.bpm, 1)} BPM.", body_st)
+                    }
+                    let tj: u64 = 0
+                    while tj < tempo.len() {
+                        let tp = tempo.get_cloned(tj) ?? darumaz.song.TempoPoint { row: 0.0, bpm: 120.0 }
+                        let row_n = tp.row.to_u64() + 1
+                        v.label_styled("Row $row_n: ${darumaz.tuning.fixed(tp.bpm, 2)} BPM${if tj == 0 { " (start)" } else { "" }}", info_st)
+                        tj += 1
+                    }
+                    let _ = order.len()
+                })
+            })
+        })
+    })
+}
+
+// ---- Mixer view ------------------------------------------------------------
+
+fn draw_mixer(s: App, mut v: ui.View<Msg>) {
+    let info_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
+    let head_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(c_muted()) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border: .Some(c_line())
+        border_w: 1.0
+        radius: 7.0
+        pad: ui.Insets.all(8.0)
+    })
+    let track_n = s.song.tracks.len()
+    let ret_n = s.song.returns.len()
+    let vca_n = darumaz.song.vca_count(s.song.clone())
+    let lane_n = darumaz.song.audio_lane_count(s.song.clone())
+
+    v.col("mixer", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+        v.row("mixer_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            v.label_styled("Mixer · master ${darumaz.tuning.fixed(s.song.master, 2)} · swing ${darumaz.tuning.fixed(s.song.swing, 3)} · ${track_n} tracks · $ret_n returns · $vca_n VCAs · $lane_n audio lanes", info_st)
+            v.spacer("sp", .Fill, .Hug)
+            ui.kit.button(mut v, "m_dn", "Master -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .MasterStep { dir: -1 })
+            ui.kit.button(mut v, "m_up", "Master +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .MasterStep { dir: 1 })
+            ui.kit.button(mut v, "sw_dn", "Swing -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SwingStep { dir: -1 })
+            ui.kit.button(mut v, "sw_up", "Swing +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SwingStep { dir: 1 })
+            ui.kit.button(mut v, "add_inst", "Add instrument", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, .InstAdd)
+        })
+        v.scroll("mixer_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+            v.label_styled("Tracks", head_st)
+            let ti: u64 = 0
+            while ti < track_n {
+                let tr = s.song.tracks.get_cloned(ti) ?? s.song.tracks[0].clone()
+                let inst_i = effective_inst(s.song.clone(), ti)
+                let iname = (s.song.instruments.get_cloned(inst_i) ?? s.song.instruments[0].clone()).name.clone()
+                let vca_val = darumaz.song.raw_number_at(s.song.clone(), "tracks", ti, "vca", -1.0).to_i64()
+                let vca_lbl = if vca_val < 0 { "none".clone() } else { "VCA ${vca_val + 1}".clone() }
+                let mkind: ui.kit.ButtonKind = if tr.mute { .Primary } else { .Ghost }
+                let skind: ui.kit.ButtonKind = if tr.solo { .Primary } else { .Ghost }
+                v.col("mt$ti", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: card_st }, |mut v| {
+                    v.row("line1", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.text_box("name", "${ti + 1}. ${tr.name} → $iname", .Fixed { pt: 210.0 }, .Hug, info_st)
+                        ui.kit.button(mut v, "g_dn", "Fader -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .TrackGain { track: ti, dir: -1 })
+                        v.label_styled("${darumaz.tuning.fixed(tr.gain, 2)}", info_st)
+                        ui.kit.button(mut v, "g_up", "Fader +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .TrackGain { track: ti, dir: 1 })
+                        ui.kit.button(mut v, "p_dn", "Pan -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .TrackPan { track: ti, dir: -1 })
+                        v.label_styled("${darumaz.tuning.fixed(tr.pan, 2)}", info_st)
+                        ui.kit.button(mut v, "p_up", "Pan +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .TrackPan { track: ti, dir: 1 })
+                        ui.kit.button(mut v, "mute", if tr.mute { "Muted" } else { "Mute" }, ui.kit.ButtonStyle { kind: mkind, size: .Sm }, .Dark, .ToggleMute { track: ti })
+                        ui.kit.button(mut v, "solo", if tr.solo { "Solo on" } else { "Solo" }, ui.kit.ButtonStyle { kind: skind, size: .Sm }, .Dark, .ToggleSolo { track: ti })
+                        ui.kit.button(mut v, "v_dn", "VCA -", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .TrackVca { track: ti, dir: -1 })
+                        v.label_styled(vca_lbl, body_st)
+                        ui.kit.button(mut v, "v_up", "VCA +", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .TrackVca { track: ti, dir: 1 })
+                    })
+                    v.row("line2", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.label_styled("Sends", head_st)
+                        let sj: u64 = 0
+                        while sj < 4 {
+                            let sv = if sj < tr.sends.len() { tr.sends.get_cloned(sj) ?? 0.0 } else { 0.0 }
+                            let bus = if sj == 0 { "A" } else if sj == 1 { "B" } else if sj == 2 { "C" } else { "D" }
+                            v.label_styled("$bus ${darumaz.tuning.fixed(sv, 2)}", info_st)
+                            ui.kit.button(mut v, "sd$sj", "-", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .TrackSend { track: ti, send: sj, dir: -1 })
+                            ui.kit.button(mut v, "su$sj", "+", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .TrackSend { track: ti, send: sj, dir: 1 })
+                            sj += 1
+                        }
+                        v.spacer("sp", .Fill, .Hug)
+                        ui.kit.button(mut v, "edit_inst", "Sound editor ›", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .OpenInst { i: inst_i })
+                    })
+                    let swing_txt = if tr.swing is .Some(sw) { "Track swing ${darumaz.tuning.fixed(sw, 2)}" } else { "Track swing: song".clone() }
+                    let ss_on = darumaz.song.raw_bool_at(s.song.clone(), "tracks", ti, "soloSafe", false)
+                    let ss_kind: ui.kit.ButtonKind = if ss_on { .Primary } else { .Ghost }
+                    v.row("line3", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.label_styled("Voices", body_st)
+                        ui.kit.button(mut v, "vc_dn", "-", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .TrackVoices { track: ti, dir: -1 })
+                        v.label_styled("${tr.voices}", info_st)
+                        ui.kit.button(mut v, "vc_up", "+", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .TrackVoices { track: ti, dir: 1 })
+                        v.label_styled(swing_txt, body_st)
+                        ui.kit.button(mut v, "ts_dn", "Swing -", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .TrackSwing { track: ti, dir: -1 })
+                        ui.kit.button(mut v, "ts_up", "Swing +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .TrackSwing { track: ti, dir: 1 })
+                        ui.kit.button(mut v, "ts_off", "Use song swing", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .TrackSwing { track: ti, dir: 0 })
+                        ui.kit.button(mut v, "ss", if ss_on { "Solo-safe on" } else { "Solo-safe" }, ui.kit.ButtonStyle { kind: ss_kind, size: .Sm }, .Dark, .TrackSoloSafe { track: ti })
+                    })
+                })
+                ti += 1
+            }
+            v.label_styled("Returns (post-fader sends feed these summed filter buses)", head_st)
+            let ri: u64 = 0
+            while ri < ret_n {
+                let r = s.song.returns.get_cloned(ri) ?? s.song.returns[0].clone()
+                let kn = darumaz.song.filter_kind_name(r.kind)
+                v.col("mr$ri", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: card_st }, |mut v| {
+                    v.row("r1", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.text_box("name", "${r.name} · $kn", .Fixed { pt: 140.0 }, .Hug, info_st)
+                        ui.kit.button(mut v, "rg_dn", "Gain -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ReturnGain { bus: ri, dir: -1 })
+                        v.label_styled("${darumaz.tuning.fixed(r.gain, 2)}", info_st)
+                        ui.kit.button(mut v, "rg_up", "Gain +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ReturnGain { bus: ri, dir: 1 })
+                        ui.kit.button(mut v, "rp_dn", "Pan -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ReturnPan { bus: ri, dir: -1 })
+                        v.label_styled("${darumaz.tuning.fixed(r.pan, 2)}", info_st)
+                        ui.kit.button(mut v, "rp_up", "Pan +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ReturnPan { bus: ri, dir: 1 })
+                    })
+                    v.row("r2", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.text_box("flt", "Filter", .Fixed { pt: 140.0 }, .Hug, body_st)
+                        ui.kit.button(mut v, "rc_dn", "Cutoff -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ReturnCut { bus: ri, dir: -1 })
+                        v.label_styled("${darumaz.tuning.fixed(r.cutoff, 0)} Hz", info_st)
+                        ui.kit.button(mut v, "rc_up", "Cutoff +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ReturnCut { bus: ri, dir: 1 })
+                        ui.kit.button(mut v, "rr_dn", "Res -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ReturnRes { bus: ri, dir: -1 })
+                        v.label_styled("${darumaz.tuning.fixed(r.res, 2)}", info_st)
+                        ui.kit.button(mut v, "rr_up", "Res +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ReturnRes { bus: ri, dir: 1 })
+                    })
+                })
+                ri += 1
+            }
+            v.label_styled("VCA groups", head_st)
+            if vca_n == 0 {
+                v.label_styled("No VCA groups in this project. Groups and track assignments from the Tauri app are kept and shown here.", body_st)
+            } else {
+                let vi: u64 = 0
+                while vi < vca_n {
+                    let vg = darumaz.song.vca_view(s.song.clone(), vi)
+                    v.row("vca_row$vi", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.text_box("name", vg.name.clone(), .Fixed { pt: 160.0 }, .Hug, info_st)
+                        ui.kit.button(mut v, "vg_dn", "Gain -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .VcaGain { vca: vi, dir: -1 })
+                        v.label_styled("${darumaz.tuning.fixed(vg.gain, 2)}", info_st)
+                        ui.kit.button(mut v, "vg_up", "Gain +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .VcaGain { vca: vi, dir: 1 })
+                    })
+                    vi += 1
+                }
+            }
+            v.label_styled("Audio lanes (clips, recordings and frozen tracks)", head_st)
+            if lane_n == 0 {
+                v.label_styled("No audio lanes in this project. The Tauri app adds two by default.", body_st)
+            } else {
+                let li: u64 = 0
+                while li < lane_n {
+                    let ln = darumaz.song.audio_lane_view(s.song.clone(), li)
+                    let mkind: ui.kit.ButtonKind = if ln.mute { .Primary } else { .Ghost }
+                    v.row("lane_row$li", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.text_box("name", ln.name.clone(), .Fixed { pt: 160.0 }, .Hug, info_st)
+                        ui.kit.button(mut v, "lg_dn", "Gain -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .LaneGain { lane: li, dir: -1 })
+                        v.label_styled("${darumaz.tuning.fixed(ln.gain, 2)}", info_st)
+                        ui.kit.button(mut v, "lg_up", "Gain +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .LaneGain { lane: li, dir: 1 })
+                        ui.kit.button(mut v, "lmute", if ln.mute { "Muted" } else { "Mute" }, ui.kit.ButtonStyle { kind: mkind, size: .Sm }, .Dark, .LaneMute { lane: li })
+                    })
+                    li += 1
+                }
+            }
+        })
+    })
+}
+
+// ---- Sound editor view -----------------------------------------------------
+
+fn inst_param_row(mut v: ui.View<Msg>, key: str, label: str, value: str, field: u64) {
+    let lbl_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let val_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+        v.text_box("lbl", label, .Fixed { pt: 140.0 }, .Hug, lbl_st)
+        ui.kit.button(mut v, "dn", "-", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstParam { field: field, dir: -1 })
+        v.text_box("val", value, .Fixed { pt: 210.0 }, .Hug, val_st)
+        ui.kit.button(mut v, "up", "+", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstParam { field: field, dir: 1 })
+    })
+}
+
+fn draw_sound(s: App, mut v: ui.View<Msg>) {
+    let inst_n = s.song.instruments.len()
+    if inst_n == 0 {
+        return
+    }
+    let ii = if s.inst < inst_n { s.inst } else { 0 }
+    let ins = s.song.instruments.get_cloned(ii) ?? s.song.instruments[0].clone()
+    let info = darumaz.song.instrument_info_line(s.song.clone(), ii)
+    let use_sample = darumaz.song.instrument_uses_sample(s.song.clone(), ii)
+    let auto_n = darumaz.song.instrument_automation_count(s.song.clone(), ii)
+    let fx = ins.fx.clone()
+    let section_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(c_muted()) })
+    let info_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let name_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_BOLD), color: .Some(c_ink()) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border: .Some(c_line())
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(10.0)
+    })
+
+    v.row("sound_view", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
+        if s.left_open {
+            v.col("sound_list", ui.Box { w: .Fixed { pt: 230.0 }, h: .Fill, gap: 5.0 }, |mut v| {
+                v.row("list_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    v.label_styled("Instruments ($inst_n)", section_st)
+                    v.spacer("sp", .Fill, .Hug)
+                    ui.kit.button(mut v, "hide_list", "‹ Hide", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ToggleLeftPanel)
+                })
+                v.row("list_ops", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                    ui.kit.button(mut v, "inst_add", "New", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstAdd)
+                    ui.kit.button(mut v, "inst_dup", "Duplicate", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .InstDup)
+                    ui.kit.button(mut v, "inst_rm", "Remove", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .InstRemove)
+                })
+                v.scroll("inst_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
+                    let k: u64 = 0
+                    while k < inst_n {
+                        let item = s.song.instruments.get_cloned(k) ?? s.song.instruments[0].clone()
+                        let kind: ui.kit.ButtonKind = if k == ii { .Primary } else { .Secondary }
+                        let mark = if k == ii { "● " } else { "" }
+                        ui.kit.button(mut v, "inst$k", "$mark${k + 1}. ${item.name} · ${item.wave}", ui.kit.ButtonStyle { kind: kind, size: .Sm }, .Dark, .SelectInst { i: k })
+                        k += 1
+                    }
+                })
+                v.label_styled("New adds a saw voice and its track. Duplicate copies the whole voice, its model, vector, zones and plugin slot. Remove clears or shifts every cell that used it.", body_st)
+            })
+        } else {
+            draw_left_strip(mut v, "Voices ›")
+        }
+        v.col("sound_detail", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+            v.scroll("sound_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+                v.col("sound_head_card", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: card_st }, |mut v| {
+                    v.label_styled("${ii + 1}. ${ins.name}", name_st)
+                    v.label_styled("Wave ${ins.wave} · source ${if use_sample { "sample zones" } else { "oscillator / Plaits" }}", info_st)
+                    v.label_styled(info, info_st)
+                    v.label_styled("Automation curves targeting this voice: $auto_n · insert stages: ${fx.len()}", body_st)
+                    v.row("src_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.label_styled("Source", section_st)
+                        ui.kit.button(mut v, "src_osc", "Oscillator", ui.kit.ButtonStyle { kind: if use_sample { .Secondary } else { .Primary }, size: .Sm }, .Dark, .InstSourceOsc)
+                        ui.kit.button(mut v, "src_smp", "Sample zones", ui.kit.ButtonStyle { kind: if use_sample { .Primary } else { .Secondary }, size: .Sm }, .Dark, .InstSourceSample)
+                        v.label_styled("Sampler zones, plugin slots, mod matrix and raw insert chains are read from the project and rendered by edo-host.", body_st)
+                    })
+                    v.label_styled("Legacy waveform (resets the saved Plaits model)", section_st)
+                    let wi0 = wave_index(ins.wave.clone())
+                    v.row("waves1", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                        let k: u64 = 0
+                        while k < 4 {
+                            let w = wave_name(k)
+                            ui.kit.button(mut v, "wv$k", w.clone(), ui.kit.ButtonStyle { kind: if k == wi0 { .Primary } else { .Secondary }, size: .Sm }, .Dark, .InstWavePick { i: k })
+                            k += 1
+                        }
+                    })
+                    v.row("waves2", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                        let k: u64 = 4
+                        while k < 8 {
+                            let w = wave_name(k)
+                            ui.kit.button(mut v, "wv$k", w.clone(), ui.kit.ButtonStyle { kind: if k == wi0 { .Primary } else { .Secondary }, size: .Sm }, .Dark, .InstWavePick { i: k })
+                            k += 1
+                        }
+                    })
+                })
+                v.col("model_card", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
+                    v.label_styled("Plaits voice model", section_st)
+                    let eng = darumaz.song.instrument_param_value(s.song.clone(), ii, 8).to_u64()
+                    inst_param_row(mut v, "p_eng", "Engine", "$eng · ${plaits_engine_name(eng)}", 8)
+                    inst_param_row(mut v, "p_harm", "Harmonics", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 9), 2), 9)
+                    inst_param_row(mut v, "p_tim", "Timbre", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 10), 2), 10)
+                    inst_param_row(mut v, "p_morph", "Morph", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 11), 2), 11)
+                    inst_param_row(mut v, "p_aux", "AUX", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 12), 2), 12)
+                    inst_param_row(mut v, "p_dec", "LPG decay", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 13), 2), 13)
+                    inst_param_row(mut v, "p_col", "LPG colour", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 14), 2), 14)
+                })
+                v.col("amp_card", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
+                    v.label_styled("Amp envelope and filter", section_st)
+                    inst_param_row(mut v, "p_a", "Attack", "${darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 0), 3)} s", 0)
+                    inst_param_row(mut v, "p_d", "Decay", "${darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 1), 3)} s", 1)
+                    inst_param_row(mut v, "p_s", "Sustain", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 2), 2), 2)
+                    inst_param_row(mut v, "p_r", "Release", "${darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 3), 3)} s", 3)
+                    inst_param_row(mut v, "p_cut", "Cutoff", "${darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 4), 0)} Hz", 4)
+                    inst_param_row(mut v, "p_res", "Resonance", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 5), 2), 5)
+                    inst_param_row(mut v, "p_gain", "Gain", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 6), 2), 6)
+                    inst_param_row(mut v, "p_pan", "Pan", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 7), 2), 7)
+                })
+                v.col("fm_card", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
+                    v.label_styled("Two-operator FM (legacy fm wave)", section_st)
+                    inst_param_row(mut v, "p_fmr", "FM ratio", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 26), 2), 26)
+                    inst_param_row(mut v, "p_fmi", "FM index", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 27), 2), 27)
+                    inst_param_row(mut v, "p_glide", "Glide (ticks)", darumaz.tuning.fixed(darumaz.song.instrument_param_value(s.song.clone(), ii, 28), 0), 28)
+                    let mono_v = darumaz.song.instrument_param_value(s.song.clone(), ii, 29)
+                    v.row("mono_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.text_box("lbl", "Mono", .Fixed { pt: 140.0 }, .Hug, body_st)
+                        let mono_kind: ui.kit.ButtonKind = if mono_v > 0.5 { .Primary } else { .Secondary }
+                        ui.kit.button(mut v, "mono_btn", if mono_v > 0.5 { "Mono on" } else { "Mono off" }, ui.kit.ButtonStyle { kind: mono_kind, size: .Sm }, .Dark, .InstParam { field: 29, dir: 1 })
+                        v.label_styled("Glide and mono are saved in the instrument; the edo-host bridge does not render them yet.", body_st)
+                    })
+                })
+                v.col("vec_card", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
+                    v.label_styled("Vector shape (Sternmull-style figure)", section_st)
+                    let sh = darumaz.song.instrument_param_value(s.song.clone(), ii, 15).to_u64()
+                    inst_param_row(mut v, "p_vs", "Shape", "$sh · ${vector_shape_name(sh)}", 15)
+                    let nparams = darumaz.vector.param_count(sh)
+                    let pk: u64 = 0
+                    while pk < nparams {
+                        let field = 16 + pk
+                        let spec = darumaz.vector.param_spec(sh, pk)
+                        let val = darumaz.song.instrument_param_value(s.song.clone(), ii, field)
+                        let text = if spec.step >= 1.0 {
+                            darumaz.tuning.fixed(val, 0)
+                        } else if spec.max > 20.0 {
+                            darumaz.tuning.fixed(val, 1)
+                        } else {
+                            darumaz.tuning.fixed(val, 2)
+                        }
+                        inst_param_row(mut v, "p_vp$pk", spec.label.clone(), text, field)
+                        pk += 1
+                    }
+                    v.label_styled("Shape $sh has $nparams parameter(s), each with its own label, range, step and default. Changing the shape loads that shape's defaults.", body_st)
+                })
+                v.col("fx_card", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: card_st }, |mut v| {
+                    v.label_styled("Inserts, sampler, plugin and modulation", section_st)
+                    if fx.len() == 0 {
+                        v.label_styled("Filter inserts in the tracked chain: none", body_st)
+                    } else {
+                        let fi: u64 = 0
+                        while fi < fx.len() {
+                            let f = fx.get_cloned(fi) ?? fx[0].clone()
+                            v.label_styled("Stage ${fi + 1}: ${darumaz.song.filter_kind_name(f.kind)} · ${darumaz.tuning.fixed(f.cutoff, 0)} Hz · res ${darumaz.tuning.fixed(f.res, 2)} · drive ${darumaz.tuning.fixed(f.drive, 2)} · mix ${darumaz.tuning.fixed(f.mix, 2)}", info_st)
+                            fi += 1
+                        }
+                    }
+                    v.label_styled(info, body_st)
+                    v.label_styled("Sample zones, plugin slots, mod matrix, sample LFO and automation curves come from the project file. The native edo-host renders them with the same engine as Daruma.", body_st)
+                    ui.kit.button(mut v, "to_mixer", "Open Mixer ›", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .Tab { i: 3 })
+                })
+            })
+        })
+    })
+}
+
+// ---- Rhythm view (Euclid generator) ---------------------------------------
+
+fn rhythm_ctl_row(mut v: ui.View<Msg>, key: str, label: str, value: str, dn: Msg, up: Msg) {
+    let lbl_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let val_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+        v.text_box("lbl", label, .Fixed { pt: 120.0 }, .Hug, lbl_st)
+        ui.kit.button(mut v, "dn", "-", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, move dn)
+        v.text_box("val", value, .Fixed { pt: 300.0 }, .Hug, val_st)
+        ui.kit.button(mut v, "up", "+", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, move up)
+    })
+}
+
+fn draw_rhythm(s: App, mut v: ui.View<Msg>) {
+    let lines = s.euclid.clone()
+    let sel = if lines.len() == 0 { 0 } else if s.euclid_sel < lines.len() { s.euclid_sel } else { 0 }
+    let tune = s.song.tuning.clone()
+    let notation = notation_id(s.notation)
+    let pat_name = if s.pattern < s.song.patterns.len() { (s.song.patterns.get_cloned(s.pattern) ?? s.song.patterns[0].clone()).name.clone() } else { "?".clone() }
+    let pat_lines = if s.pattern < s.song.patterns.len() { (s.song.patterns.get_cloned(s.pattern) ?? s.song.patterns[0].clone()).lines } else { 0 }
+    let track_n = s.song.tracks.len()
+
+    let section_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(c_muted()) })
+    let info_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    let name_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_BOLD), color: .Some(c_ink()) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border: .Some(c_line())
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(10.0)
+    })
+
+    v.row("rhythm_view", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
+        v.col("rhythm_left", ui.Box { w: .Fixed { pt: 390.0 }, h: .Fill, gap: 6.0 }, |mut v| {
+            v.row("rh_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                v.label_styled("Rhythm · PolyMetatron / Euclid", section_st)
+                v.spacer("sp", .Fill, .Hug)
+                ui.kit.button(mut v, "rh_add", "Add line", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EuclidAddLine)
+                ui.kit.button(mut v, "rh_clear", "Clear lines", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EuclidClear)
+            })
+            v.label_styled("Euclidean lines", section_st)
+            v.scroll("rh_lines", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
+                if lines.len() == 0 {
+                    v.label_styled("No lines. Press Add line to make E(4, 16) on the next track.", body_st)
+                }
+                let i: u64 = 0
+                while i < lines.len() {
+                    let l = lines.get_cloned(i) ?? lines[0].clone()
+                    let tname = if l.track < track_n { (s.song.tracks.get_cloned(l.track) ?? s.song.tracks[0].clone()).name.clone() } else { "?".clone() }
+                    let kind: ui.kit.ButtonKind = if i == sel { .Primary } else { .Secondary }
+                    let mark = if i == sel { "● " } else { "" }
+                    let fig = darumaz.euclid.rhythm_text(darumaz.euclid.euclid_mask(l.pulses, l.steps, l.rotate), 24)
+                    ui.kit.button(mut v, "rl$i", "$mark${i + 1}. E(${l.pulses}, ${l.steps}) → track ${l.track + 1} $tname · $fig", ui.kit.ButtonStyle { kind: kind, size: .Sm }, .Dark, .RhythmPick { i: i })
+                    i += 1
+                }
+            })
+            v.label_styled("Fill writes the selected pattern", section_st)
+            v.label_styled("Pattern ${s.pattern + 1}: $pat_name · $pat_lines rows · $track_n tracks", info_st)
+            ui.kit.button(mut v, "rh_fill", "Fill pattern ${s.pattern + 1} from Euclid lines", ui.kit.ButtonStyle { kind: .Primary, size: .Md }, .Dark, .EuclidFill)
+            v.label_styled("Each line replaces the notes on its own track: onset rows get the line's pitch, velocity and track instrument; every other row on that track loses its note. Other tracks are untouched, so running Fill again never leaves old notes behind. Lines on the same track: the first wins.", body_st)
+            v.label_styled("PolyMetatron's seeded six-voice minimal techno generator, Fibonacci evolution, intro and breakbeat options, and its full-screen vertex view are not ported yet. Euclid lines and fills are available here.", body_st)
+        })
+        v.col("rhythm_right", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+            v.scroll("rh_scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+                if lines.len() == 0 {
+                    v.col("rh_empty", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }, |mut v| {
+                        v.label_styled("Euclid", name_st)
+                        v.label_styled("Add a line on the left to edit pulses, steps, rotation, pitch and velocity.", body_st)
+                    })
+                } else {
+                    let l = lines.get_cloned(sel) ?? lines[0].clone()
+                    let tname = if l.track < track_n { (s.song.tracks.get_cloned(l.track) ?? s.song.tracks[0].clone()).name.clone() } else { "out of range".clone() }
+                    let note_name = degree_label(tune.clone(), l.note.to_i64(), notation.clone())
+                    let mask = darumaz.euclid.euclid_mask(l.pulses, l.steps, l.rotate)
+                    let figure = darumaz.euclid.rhythm_text(mask.clone(), 64)
+                    let preview = ""
+                    let limit = if pat_lines < 64 { pat_lines } else { 64 }
+                    let r: u64 = 0
+                    while r < limit {
+                        if mask.get_cloned(r % mask.len()) ?? false {
+                            preview.push("●")
+                        } else {
+                            preview.push("·")
+                        }
+                        r += 1
+                    }
+                    v.col("rh_head_card", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: card_st }, |mut v| {
+                        v.label_styled("Line ${sel + 1} · E(${l.pulses}, ${l.steps}) · rotate ${l.rotate}", name_st)
+                        v.label_styled("Track ${l.track + 1}: $tname · note $note_name (degree ${l.note.to_i64()}) · velocity ${l.vol.to_i64()} of 64", info_st)
+                        v.label_styled("Figure (${l.steps} steps): $figure", info_st)
+                        v.label_styled("First ${limit} rows of pattern ${s.pattern + 1}: $preview", info_st)
+                    })
+                    v.col("rh_edit_card", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
+                        v.label_styled("Line controls", section_st)
+                        rhythm_ctl_row(mut v, "rh_track", "Track", "${l.track + 1} · $tname", .EuclidTrack { dir: -1 }, .EuclidTrack { dir: 1 })
+                        rhythm_ctl_row(mut v, "rh_pulses", "Pulses", "${l.pulses} of ${l.steps} steps", .EuclidPulse { dir: -1 }, .EuclidPulse { dir: 1 })
+                        rhythm_ctl_row(mut v, "rh_steps", "Steps (figure)", "${l.steps} steps", .EuclidSteps { dir: -1 }, .EuclidSteps { dir: 1 })
+                        rhythm_ctl_row(mut v, "rh_rot", "Rotation", "${l.rotate} steps", .EuclidRotate { dir: -1 }, .EuclidRotate { dir: 1 })
+                        rhythm_ctl_row(mut v, "rh_note", "Note", "$note_name · degree ${l.note.to_i64()}", .EuclidNote { dir: -1 }, .EuclidNote { dir: 1 })
+                        v.row("rh_oct", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                            v.label_styled("Pitch shortcuts", body_st)
+                            ui.kit.button(mut v, "rh_oct_dn", "- one period", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EuclidNote { dir: -s.song.tuning.divisions.to_i64() })
+                            ui.kit.button(mut v, "rh_oct_up", "+ one period", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EuclidNote { dir: s.song.tuning.divisions.to_i64() })
+                            ui.kit.button(mut v, "rh_note_m12", "-12", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EuclidNote { dir: -12 })
+                            ui.kit.button(mut v, "rh_note_p12", "+12", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EuclidNote { dir: 12 })
+                        })
+                        rhythm_ctl_row(mut v, "rh_vol", "Velocity", "${l.vol.to_i64()} of 64", .EuclidVol { dir: -1 }, .EuclidVol { dir: 1 })
+                        v.row("rh_fill_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                            ui.kit.button(mut v, "rh_fill2", "Fill pattern ${s.pattern + 1}", ui.kit.ButtonStyle { kind: .Primary, size: .Md }, .Dark, .EuclidFill)
+                            v.label_styled("Writes into pattern ${s.pattern + 1} ($pat_name) on the selected pattern's rows", body_st)
+                        })
+                    })
+                    v.col("rh_help", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: card_st }, |mut v| {
+                        v.label_styled("How the figure reads", section_st)
+                        v.label_styled("● is an onset (a note row) and · is a rest. A figure repeats from row 1 of the pattern, so E(3, 8) over 16 rows sounds twice. Different step counts across tracks make a polyrhythm; the same steps with different pulse counts make a polymetric pattern. Rotation moves the figure later by that many steps, wrapping inside the figure.", body_st)
+                        v.label_styled("The default lines seed a 5-over-8, 3-over-8 and 7-over-16 polyrhythm around the song root. Change Track to target another track; duplicate lines on one track are ignored by Fill.", body_st)
+                    })
+                }
+            })
+        })
+    })
+}
+
 fn draw(s: App, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let root_st = v.style(ui.Style {
@@ -1047,15 +2316,25 @@ fn draw(s: App, mut v: ui.View<Msg>) {
     })
     v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }, |mut v| {
         draw_header(s, mut v)
-        ui.kit.tabs(mut v, "tabs", ["Tracker", "Chordomat", "Snail Keys", "Tuning"], s.tab, .Pill, .Dark, |i| .Tab { i: i })
+        ui.kit.tabs(mut v, "tabs", ["Pattern", "Scroll", "Arranger", "Mixer", "Chords", "Snail", "Tuning", "Sound", "Rhythm"], s.tab, .Pill, .Dark, |i| .Tab { i: i })
         if s.tab == 0 {
             draw_tracker(s, mut v)
         } else if s.tab == 1 {
-            draw_chordomat(s, mut v)
+            draw_scroll(s, mut v)
         } else if s.tab == 2 {
+            draw_arranger(s, mut v)
+        } else if s.tab == 3 {
+            draw_mixer(s, mut v)
+        } else if s.tab == 4 {
+            draw_chordomat(s, mut v)
+        } else if s.tab == 5 {
             draw_snail(s, mut v)
-        } else {
+        } else if s.tab == 6 {
             draw_tuning(s, mut v)
+        } else if s.tab == 7 {
+            draw_sound(s, mut v)
+        } else {
+            draw_rhythm(s, mut v)
         }
         draw_status(s, mut v)
     })
@@ -1063,7 +2342,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
 
 // ---- update ----------------------------------------------------------------
 
-fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
+fn apply_msg(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
     match move msg {
         .Tab { i } => {
             s.tab = i
@@ -1080,6 +2359,12 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.root = 4 * s.song.tuning.divisions.to_i64()
             s.origin = s.root
             s.hover_key = -1
+            s.inst = 0
+            s.euclid = darumaz.euclid.seed_lines(s.song.tracks.len(), s.root.to_f64(), s.song.tuning.divisions)
+            s.euclid_sel = 0
+            s.undo = Vec.new<Snapshot>()
+            s.redo = Vec.new<Snapshot>()
+            s.tab = 0
             stop_wav(s.wav_path.clone())
             s.playing = false
             s.status = "New 31-EDO demo. Select a cell, write a chord, or press Play."
@@ -1097,6 +2382,11 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                 s.root = 4 * s.song.tuning.divisions.to_i64()
                 s.origin = s.root
                 s.hover_key = -1
+                s.inst = 0
+                s.euclid = darumaz.euclid.seed_lines(s.song.tracks.len(), s.root.to_f64(), s.song.tuning.divisions)
+                s.euclid_sel = 0
+                s.undo = Vec.new<Snapshot>()
+                s.redo = Vec.new<Snapshot>()
                 stop_wav(s.wav_path.clone())
                 s.playing = false
                 s.status = "Opened ${s.path} (${s.song.title}, ${s.song.tuning.name})"
@@ -1149,12 +2439,17 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.status = if was_playing { "Stopped playback." } else { "Nothing is playing." }
         }
         .SelectCell { row, track } => {
-            if row < 64 {
+            let max_rows = if s.pattern < s.song.patterns.len() {
+                let pat = s.song.patterns.get_cloned(s.pattern) ?? s.song.patterns[0].clone()
+                if pat.lines == 0 { 1 } else { pat.lines }
+            } else { 64 }
+            if row < max_rows {
                 s.row = row
             }
             if track < s.song.tracks.len() {
                 s.track = track
             }
+            s.inst = effective_inst(s.song, s.track)
             let tune = s.song.tuning.clone()
             let lbl = cell_label(tune, cell_at(s.song, s.pattern, s.row, s.track))
             s.status = "Cell row ${s.row + 1}, track ${s.track + 1}: ${lbl}"
@@ -1460,6 +2755,512 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             let solod = s.song.tracks.get_cloned(track) ?? s.song.tracks[0].clone()
             s.status = if solod.solo { "Track solo on" } else { "Track solo off" }
         }
+        .TrackVoices { track, dir } => {
+            s.song = step_track_voices(s.song, track, dir)
+            if track < s.song.tracks.len() {
+                let tr = s.song.tracks.get_cloned(track) ?? s.song.tracks[0].clone()
+                s.status = "${tr.name} voices: ${tr.voices}"
+            }
+        }
+        .TrackSwing { track, dir } => {
+            s.song = step_track_swing(s.song, track, dir)
+            if track < s.song.tracks.len() {
+                let tr = s.song.tracks.get_cloned(track) ?? s.song.tracks[0].clone()
+                if tr.swing is .Some(v) {
+                    s.status = "${tr.name} swing: ${darumaz.tuning.fixed(v, 3)}"
+                } else {
+                    s.status = "${tr.name} swing: song default"
+                }
+            }
+        }
+        .TrackSoloSafe { track } => {
+            s.song = toggle_track_solo_safe(s.song, track)
+            if track < s.song.tracks.len() {
+                let on = darumaz.song.raw_bool_at(s.song.clone(), "tracks", track, "soloSafe", false)
+                s.status = if on { "Track solo-safe on" } else { "Track solo-safe off" }
+            }
+        }
+        .ReturnPan { bus, dir } => {
+            s.song = step_return(s.song, bus, 3, dir)
+            if bus < s.song.returns.len() {
+                let r = s.song.returns.get_cloned(bus) ?? s.song.returns[0].clone()
+                s.status = "${r.name} return pan: ${darumaz.tuning.fixed(r.pan, 2)}"
+            }
+        }
+        .SelectInst { i } => {
+            if i < s.song.instruments.len() {
+                s.inst = i
+                let ins = s.song.instruments.get_cloned(i) ?? s.song.instruments[0].clone()
+                s.status = "Instrument ${i + 1}: ${ins.name} (${ins.wave})"
+            }
+        }
+        .InstAdd => {
+            s.song = darumaz.song.instrument_add(s.song)
+            s.inst = s.song.instruments.len() - 1
+            if s.song.tracks.len() > 0 {
+                s.track = s.song.tracks.len() - 1
+            }
+            let ins = s.song.instruments.get_cloned(s.inst) ?? s.song.instruments[0].clone()
+            s.status = "Added ${ins.name} with track ${s.track + 1}"
+        }
+        .InstDup => {
+            let before = s.song.instruments.len()
+            s.song = darumaz.song.instrument_duplicate(s.song, s.inst)
+            if s.song.instruments.len() > before {
+                s.inst = s.song.instruments.len() - 1
+                if s.song.tracks.len() > 0 {
+                    s.track = s.song.tracks.len() - 1
+                }
+                let ins = s.song.instruments.get_cloned(s.inst) ?? s.song.instruments[0].clone()
+                s.status = "Duplicated to ${ins.name} with track ${s.track + 1}"
+            }
+        }
+        .InstRemove => {
+            if s.song.instruments.len() <= 1 {
+                s.status = "Keep at least one instrument."
+            } else {
+                let was = s.inst
+                s.song = darumaz.song.instrument_remove(s.song, was)
+                if s.inst >= s.song.instruments.len() {
+                    s.inst = s.song.instruments.len() - 1
+                }
+                if s.track >= s.song.tracks.len() && s.song.tracks.len() > 0 {
+                    s.track = s.song.tracks.len() - 1
+                }
+                s.status = "Removed instrument ${was + 1}; cell references were cleared or shifted."
+            }
+        }
+        .InstParam { field, dir } => {
+            if s.inst < s.song.instruments.len() {
+                s.song = darumaz.song.adjust_instrument(s.song, s.inst, field, dir)
+                let v = darumaz.song.instrument_param_value(s.song.clone(), s.inst, field)
+                let shown = if field == 8 {
+                    plaits_engine_name(v.to_u64())
+                } else if field == 15 {
+                    vector_shape_name(v.to_u64())
+                } else if field == 4 {
+                    "${darumaz.tuning.fixed(v, 0)} Hz"
+                } else {
+                    darumaz.tuning.fixed(v, 2)
+                }
+                let sname = (s.song.instruments.get_cloned(s.inst) ?? s.song.instruments[0].clone()).name.clone()
+                s.status = "${sname} · ${inst_param_label(field)}: $shown"
+            }
+        }
+        .InstWavePick { i } => {
+            if s.inst < s.song.instruments.len() && i < 8 {
+                let w = wave_name(i)
+                s.song = darumaz.song.set_instrument_wave(s.song, s.inst, w.clone())
+                s.status = "Waveform: $w (Plaits model reset to the compatibility voice)"
+            }
+        }
+        .InstSourceSample => {
+            if s.inst < s.song.instruments.len() {
+                s.song = darumaz.song.set_instrument_source(s.song, s.inst, "sample")
+                s.status = "Voice source: sample zones (add zones in a Tauri project to hear them)"
+            }
+        }
+        .InstSourceOsc => {
+            if s.inst < s.song.instruments.len() {
+                s.song = darumaz.song.set_instrument_source(s.song, s.inst, "osc")
+                s.status = "Voice source: oscillator / Plaits voice"
+            }
+        }
+        .TrackGain { track, dir } => {
+            s.song = step_track_gain(s.song, track, dir)
+            if track < s.song.tracks.len() {
+                let tr = s.song.tracks.get_cloned(track) ?? s.song.tracks[0].clone()
+                s.status = "${tr.name} fader: ${darumaz.tuning.fixed(tr.gain, 2)}"
+            }
+        }
+        .TrackPan { track, dir } => {
+            s.song = step_track_pan(s.song, track, dir)
+            if track < s.song.tracks.len() {
+                let tr = s.song.tracks.get_cloned(track) ?? s.song.tracks[0].clone()
+                s.status = "${tr.name} pan: ${darumaz.tuning.fixed(tr.pan, 2)}"
+            }
+        }
+        .TrackSend { track, send, dir } => {
+            s.song = step_track_send(s.song, track, send, dir)
+            if track < s.song.tracks.len() {
+                let tr = s.song.tracks.get_cloned(track) ?? s.song.tracks[0].clone()
+                let v = if send < tr.sends.len() { tr.sends.get_cloned(send) ?? 0.0 } else { 0.0 }
+                let bus = if send == 0 { "A" } else if send == 1 { "B" } else if send == 2 { "C" } else { "D" }
+                s.status = "${tr.name} send $bus: ${darumaz.tuning.fixed(v, 2)}"
+            }
+        }
+        .TrackVca { track, dir } => {
+            s.song = step_track_vca(s.song, track, dir)
+            if track < s.song.tracks.len() {
+                let tr = s.song.tracks.get_cloned(track) ?? s.song.tracks[0].clone()
+                let v = darumaz.song.raw_number_at(s.song.clone(), "tracks", track, "vca", -1.0).to_i64()
+                let grp = if v < 0 { "none".clone() } else { "VCA ${v + 1}".clone() }
+                s.status = "${tr.name} VCA group: $grp"
+            }
+        }
+        .MasterStep { dir } => {
+            s.song = step_master(s.song, dir)
+            s.status = "Master fader: ${darumaz.tuning.fixed(s.song.master, 2)}"
+        }
+        .SwingStep { dir } => {
+            s.song = step_swing(s.song, dir)
+            s.status = "Global swing: ${darumaz.tuning.fixed(s.song.swing, 3)}"
+        }
+        .ReturnGain { bus, dir } => {
+            s.song = step_return(s.song, bus, 0, dir)
+            if bus < s.song.returns.len() {
+                let r = s.song.returns.get_cloned(bus) ?? s.song.returns[0].clone()
+                s.status = "${r.name} return gain: ${darumaz.tuning.fixed(r.gain, 2)}"
+            }
+        }
+        .ReturnCut { bus, dir } => {
+            s.song = step_return(s.song, bus, 1, dir)
+            if bus < s.song.returns.len() {
+                let r = s.song.returns.get_cloned(bus) ?? s.song.returns[0].clone()
+                s.status = "${r.name} return cutoff: ${darumaz.tuning.fixed(r.cutoff, 0)} Hz"
+            }
+        }
+        .ReturnRes { bus, dir } => {
+            s.song = step_return(s.song, bus, 2, dir)
+            if bus < s.song.returns.len() {
+                let r = s.song.returns.get_cloned(bus) ?? s.song.returns[0].clone()
+                s.status = "${r.name} return resonance: ${darumaz.tuning.fixed(r.res, 2)}"
+            }
+        }
+        .VcaGain { vca, dir } => {
+            s.song = step_vca(s.song, vca, dir)
+            if vca < darumaz.song.vca_count(s.song.clone()) {
+                let v = darumaz.song.raw_number_at(s.song.clone(), "vcas", vca, "gain", 1.0)
+                s.status = "VCA ${vca + 1} gain: ${darumaz.tuning.fixed(v, 2)}"
+            }
+        }
+        .LaneGain { lane, dir } => {
+            s.song = step_lane_gain(s.song, lane, dir)
+            if lane < darumaz.song.audio_lane_count(s.song.clone()) {
+                let v = darumaz.song.raw_number_at(s.song.clone(), "audioTracks", lane, "gain", 1.0)
+                s.status = "Audio lane ${lane + 1} gain: ${darumaz.tuning.fixed(v, 2)}"
+            }
+        }
+        .LaneMute { lane } => {
+            s.song = toggle_lane_mute(s.song, lane)
+            if lane < darumaz.song.audio_lane_count(s.song.clone()) {
+                let m = darumaz.song.raw_bool_at(s.song.clone(), "audioTracks", lane, "mute", false)
+                s.status = if m { "Audio lane ${lane + 1} muted" } else { "Audio lane ${lane + 1} unmuted" }
+            }
+        }
+        .OrderMove { i, dir } => {
+            s.song = darumaz.song.order_move(s.song, i, dir)
+            s.status = "Order: ${s.song.order.len()} slots · ${darumaz.tuning.fixed(darumaz.song.order_seconds(s.song), 2)} s"
+        }
+        .OrderRemoveAt { i } => {
+            if s.song.order.len() <= 1 {
+                s.status = "Keep at least one order slot."
+            } else {
+                s.song = darumaz.song.order_remove_at(s.song, i)
+                s.status = "Removed order slot ${i + 1}; ${s.song.order.len()} slots remain"
+            }
+        }
+        .ClipGain { clip, dir } => {
+            s.song = step_clip_gain(s.song, clip, dir)
+            if clip < darumaz.song.clip_count(s.song.clone()) {
+                let v = darumaz.song.raw_number_at(s.song.clone(), "clips", clip, "gain", 1.0)
+                s.status = "Clip ${clip + 1} gain: ${darumaz.tuning.fixed(v, 2)}"
+            }
+        }
+        .OpenInst { i } => {
+            if i < s.song.instruments.len() {
+                s.inst = i
+                s.tab = 7
+                s.status = "Sound editor: instrument ${i + 1}"
+            }
+        }
+        .RhythmPick { i } => {
+            if i < s.euclid.len() {
+                s.euclid_sel = i
+                let l = s.euclid.get_cloned(i) ?? s.euclid[0].clone()
+                s.status = "Euclid line ${i + 1}: E(${l.pulses}, ${l.steps}) on track ${l.track + 1}"
+            }
+        }
+        .EuclidTrack { dir } => {
+            if s.euclid_sel < s.euclid.len() && s.song.tracks.len() > 0 {
+                let l = s.euclid.get_cloned(s.euclid_sel) ?? s.euclid[0].clone()
+                let n = s.song.tracks.len().to_i64()
+                let raw = (l.track.to_i64() + dir) % n
+                let next = if raw < 0 { raw + n } else { raw }
+                l.track = next.to_u64()
+                s.euclid[s.euclid_sel] = l
+                let tr = s.song.tracks.get_cloned(next.to_u64()) ?? s.song.tracks[0].clone()
+                s.status = "Euclid line ${s.euclid_sel + 1} writes track ${next + 1}: ${tr.name}"
+            }
+        }
+        .EuclidPulse { dir } => {
+            if s.euclid_sel < s.euclid.len() {
+                let l = s.euclid.get_cloned(s.euclid_sel) ?? s.euclid[0].clone()
+                let raw = l.pulses.to_i64() + dir
+                let next = if raw < 0 { 0 } else if raw > l.steps.to_i64() { l.steps.to_i64() } else { raw }
+                l.pulses = next.to_u64()
+                let p_now = l.pulses
+                let s_now = l.steps
+                let r_now = l.rotate
+                s.euclid[s.euclid_sel] = l
+                s.status = "Euclid line ${s.euclid_sel + 1}: E($p_now, $s_now) · ${darumaz.euclid.rhythm_text(darumaz.euclid.euclid_mask(p_now, s_now, r_now), 64)}"
+            }
+        }
+        .EuclidSteps { dir } => {
+            if s.euclid_sel < s.euclid.len() {
+                let l = s.euclid.get_cloned(s.euclid_sel) ?? s.euclid[0].clone()
+                let raw = l.steps.to_i64() + dir
+                let next = if raw < 1 { 1 } else if raw > 128 { 128 } else { raw }
+                l.steps = next.to_u64()
+                if l.pulses > l.steps {
+                    l.pulses = l.steps
+                }
+                let p_now = l.pulses
+                let s_now = l.steps
+                let r_now = l.rotate
+                s.euclid[s.euclid_sel] = l
+                s.status = "Euclid line ${s.euclid_sel + 1}: E($p_now, $s_now) · ${darumaz.euclid.rhythm_text(darumaz.euclid.euclid_mask(p_now, s_now, r_now), 64)}"
+            }
+        }
+        .EuclidRotate { dir } => {
+            if s.euclid_sel < s.euclid.len() {
+                let l = s.euclid.get_cloned(s.euclid_sel) ?? s.euclid[0].clone()
+                l.rotate = l.rotate + dir
+                let r_now = l.rotate
+                s.euclid[s.euclid_sel] = l
+                s.status = "Euclid line ${s.euclid_sel + 1} rotation $r_now steps"
+            }
+        }
+        .EuclidNote { dir } => {
+            if s.euclid_sel < s.euclid.len() {
+                let l = s.euclid.get_cloned(s.euclid_sel) ?? s.euclid[0].clone()
+                let raw = l.note.to_i64() + dir
+                let next = if raw < 0 { 0 } else { raw }
+                l.note = next.to_f64()
+                s.euclid[s.euclid_sel] = l
+                let tune = s.song.tuning.clone()
+                let name = degree_label(tune, next, notation_id(s.notation))
+                s.status = "Euclid line ${s.euclid_sel + 1} note: $name (degree $next)"
+            }
+        }
+        .EuclidVol { dir } => {
+            if s.euclid_sel < s.euclid.len() {
+                let l = s.euclid.get_cloned(s.euclid_sel) ?? s.euclid[0].clone()
+                let raw = l.vol.to_i64() + dir
+                let next = if raw < 1 { 1 } else if raw > 64 { 64 } else { raw }
+                l.vol = next.to_f64()
+                s.euclid[s.euclid_sel] = l
+                s.status = "Euclid line ${s.euclid_sel + 1} velocity: $next of 64"
+            }
+        }
+        .EuclidAddLine => {
+            let n = s.euclid.len()
+            let ntracks = s.song.tracks.len()
+            let tr = if ntracks > 0 { n % ntracks } else { 0 }
+            s.euclid.push(darumaz.euclid.EuclidLine { track: tr, pulses: 4, steps: 16, rotate: 0, note: s.root.to_f64(), vol: 51.0 })
+            s.euclid_sel = n
+            s.status = "Added Euclid line ${n + 1} on track ${tr + 1}: E(4, 16)"
+        }
+        .EuclidClear => {
+            s.euclid = Vec.new<darumaz.euclid.EuclidLine>()
+            s.euclid_sel = 0
+            s.status = "Cleared Euclid lines (pattern notes stay until Fill pattern)."
+        }
+        .EuclidFill => {
+            if s.euclid.len() == 0 {
+                s.status = "No Euclid lines. Press Add line first."
+            } else {
+                let n = s.euclid.len()
+                s.song = darumaz.euclid.fill_pattern(s.song, s.pattern, s.euclid.clone())
+                s.status = "Filled pattern ${s.pattern + 1} from $n Euclid line(s); each line replaced notes on its own track"
+            }
+        }
+        .Undo => { s.status = "Nothing to undo." }
+        .Redo => { s.status = "Nothing to redo." }
+    }
+}
+
+/// A small signature of the Euclid lines, used to detect edits cheaply
+/// without serializing the whole song on selection, hover or tab changes.
+fn euclid_sig(lines: Vec<darumaz.euclid.EuclidLine>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines.get_cloned(i) ?? lines[0].clone()
+        out.push("${l.track},${l.pulses},${l.steps},${l.rotate},${darumaz.tuning.fixed(l.note, 4)},${darumaz.tuning.fixed(l.vol, 2)};")
+        i += 1
+    }
+    out
+}
+
+/// Messages that can change the song. Selection, hover, tab switches, file and
+/// playback actions and Euclid line edits are skipped so they never serialize
+/// the project or clone the sample bank.
+fn msg_touches_song(msg: Msg) -> bool {
+    match msg {
+        .Tab { i: _ } => false,
+        .SelectCell { row: _, track: _ } => false,
+        .Save => false,
+        .Render => false,
+        .Play => false,
+        .Stop => false,
+        .PatternStep { dir: _ } => false,
+        .OrderPick { i: _ } => false,
+        .ShapePick { i: _ } => false,
+        .RootStep { dir: _ } => false,
+        .InvertStep { dir: _ } => false,
+        .ToggleOpen => false,
+        .KeyPick { degree: _ } => false,
+        .SpiralHover { degree: _ } => false,
+        .ToggleLeftPanel => false,
+        .ToggleRightPanel => false,
+        .OriginStep { dir: _ } => false,
+        .LibCat { i: _ } => false,
+        .NotationPick { i: _ } => false,
+        .RhythmPick { i: _ } => false,
+        .SelectInst { i: _ } => false,
+        .OpenInst { i: _ } => false,
+        .Undo => false,
+        .Redo => false,
+        .EuclidTrack { dir: _ } => false,
+        .EuclidPulse { dir: _ } => false,
+        .EuclidSteps { dir: _ } => false,
+        .EuclidRotate { dir: _ } => false,
+        .EuclidNote { dir: _ } => false,
+        .EuclidVol { dir: _ } => false,
+        .EuclidAddLine => false,
+        .EuclidClear => false,
+        _ => true,
+    }
+}
+
+fn push_history(mut s: App, before_song: darumaz.song.Song, before_euclid: Vec<darumaz.euclid.EuclidLine>) {
+    s.undo.push(Snapshot { song: before_song.clone(), euclid: before_euclid.clone() })
+    if s.undo.len() > 50 {
+        let kept = Vec.new<Snapshot>()
+        let i: u64 = 1
+        while i < s.undo.len() {
+            kept.push(s.undo.get_cloned(i) ?? Snapshot { song: s.song.clone(), euclid: s.euclid.clone() })
+            i += 1
+        }
+        s.undo = kept
+    }
+    s.redo = Vec.new<Snapshot>()
+}
+
+/// Apply one message with undo/redo around every song edit and Euclid edit.
+/// Opening a project or starting a new demo clears the history. The stack
+/// keeps the last 50 states; old raw sample banks are shared by value in the
+/// snapshots.
+fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
+    match move msg {
+        .NewDemo => {
+            apply_msg(mut s, .NewDemo)
+            s.undo = Vec.new<Snapshot>()
+            s.redo = Vec.new<Snapshot>()
+        }
+        .Open => {
+            apply_msg(mut s, .Open)
+            s.undo = Vec.new<Snapshot>()
+            s.redo = Vec.new<Snapshot>()
+        }
+        .Undo => {
+            let n = s.undo.len()
+            if n > 0 {
+                let prev = s.undo.get_cloned(n - 1) ?? Snapshot { song: s.song.clone(), euclid: s.euclid.clone() }
+                let kept = Vec.new<Snapshot>()
+                let i: u64 = 0
+                while i + 1 < n {
+                    kept.push(s.undo.get_cloned(i) ?? Snapshot { song: s.song.clone(), euclid: s.euclid.clone() })
+                    i += 1
+                }
+                s.undo = kept
+                s.redo.push(Snapshot { song: s.song.clone(), euclid: s.euclid.clone() })
+                s.song = prev.song
+                s.euclid = prev.euclid
+                clamp_view_state(mut s)
+                s.status = "Undo · ${s.undo.len()} older state(s), ${s.redo.len()} redo state(s)"
+            } else {
+                s.status = "Nothing to undo."
+            }
+        }
+        .Redo => {
+            let n = s.redo.len()
+            if n > 0 {
+                let next = s.redo.get_cloned(n - 1) ?? Snapshot { song: s.song.clone(), euclid: s.euclid.clone() }
+                let kept = Vec.new<Snapshot>()
+                let i: u64 = 0
+                while i + 1 < n {
+                    kept.push(s.redo.get_cloned(i) ?? Snapshot { song: s.song.clone(), euclid: s.euclid.clone() })
+                    i += 1
+                }
+                s.redo = kept
+                s.undo.push(Snapshot { song: s.song.clone(), euclid: s.euclid.clone() })
+                s.song = next.song
+                s.euclid = next.euclid
+                clamp_view_state(mut s)
+                s.status = "Redo · ${s.undo.len()} undo state(s), ${s.redo.len()} redo state(s)"
+            } else {
+                s.status = "Nothing to redo."
+            }
+        }
+        other => {
+            if msg_touches_song(other) {
+                let before_song = s.song.clone()
+                let before_euclid = s.euclid.clone()
+                let before_text = darumaz.song.to_drmi(before_song.clone()) catch {
+                    std.Malformed { .. } => "".clone()
+                }
+                apply_msg(mut s, move other)
+                let after_text = darumaz.song.to_drmi(s.song.clone()) catch {
+                    std.Malformed { .. } => "".clone()
+                }
+                if before_text != after_text {
+                    push_history(mut s, before_song, before_euclid)
+                }
+            } else {
+                let before_euclid = s.euclid.clone()
+                let before_sig = euclid_sig(before_euclid.clone())
+                apply_msg(mut s, move other)
+                if euclid_sig(s.euclid.clone()) != before_sig {
+                    let cur_song = s.song.clone()
+                    push_history(mut s, cur_song, before_euclid)
+                }
+            }
+        }
+    }
+}
+
+/// Keep selection indices inside the song after undo or redo restores an older
+/// state with fewer patterns, tracks, instruments or rows.
+fn clamp_view_state(mut s: App) {
+    if s.song.patterns.len() == 0 {
+        s.pattern = 0
+    } else {
+        if s.pattern >= s.song.patterns.len() {
+            s.pattern = s.song.patterns.len() - 1
+        }
+        let pat = s.song.patterns.get_cloned(s.pattern) ?? s.song.patterns[0].clone()
+        if pat.lines == 0 {
+            s.row = 0
+        } else if s.row >= pat.lines {
+            s.row = pat.lines - 1
+        }
+    }
+    if s.song.tracks.len() == 0 {
+        s.track = 0
+    } else if s.track >= s.song.tracks.len() {
+        s.track = s.song.tracks.len() - 1
+    }
+    if s.song.instruments.len() == 0 {
+        s.inst = 0
+    } else if s.inst >= s.song.instruments.len() {
+        s.inst = s.song.instruments.len() - 1
+    }
+    if s.euclid.len() == 0 {
+        s.euclid_sel = 0
+    } else if s.euclid_sel >= s.euclid.len() {
+        s.euclid_sel = s.euclid.len() - 1
     }
 }
 
@@ -1541,4 +3342,60 @@ test "set_cell writes a chord and toggles mute" {
     assert !unmuted.tracks[0].mute
     let soloed = toggle_solo(unmuted, 1)
     assert soloed.tracks[1].solo
+}
+
+test "names, mixer steps and arranger helpers" {
+    assert plaits_engine_name(8) == "Classic waveforms"
+    assert plaits_engine_name(99) == "Virtual analog VCF"
+    assert vector_shape_name(2) == "Line horizon"
+    assert wave_name(6) == "fm"
+    assert wave_index("fm") == 6
+    assert wave_index("unknown") == 0
+    assert inst_param_label(0) == "Attack"
+    assert inst_param_label(8) == "Engine"
+    assert inst_param_label(20) == "Vector param 5"
+    let base = darumaz.song.demo(12)
+    let g = step_track_gain(base, 0, 1)
+    let g0 = base.tracks[0].gain
+    assert g.tracks[0].gain > g0
+    let low = step_track_gain(base, 0, -1000)
+    assert low.tracks[0].gain == 0.0
+    let p = step_track_pan(base, 0, 1000)
+    assert p.tracks[0].pan == 1.0
+    let send = step_track_send(base, 0, 0, 1000)
+    assert send.tracks[0].sends[0] == 1.0
+    let send_neg = step_track_send(base, 0, 0, -1000)
+    assert send_neg.tracks[0].sends[0] == 0.0
+    let m = step_master(base, 1)
+    assert m.master == base.master + 0.05
+    let sw = step_swing(base, 1000)
+    assert sw.swing == 0.75
+    let r_gain = step_return(base, 0, 0, 1)
+    assert r_gain.returns[0].gain == base.returns[0].gain + 0.05
+    let r_cut = step_return(base, 0, 1, -1)
+    assert r_cut.returns[0].cutoff < base.returns[0].cutoff
+    let r_res_hi = step_return(base, 0, 2, -1000)
+    assert r_res_hi.returns[0].res == 0.0
+    let r_res = step_return(base, 0, 2, 1000)
+    assert r_res.returns[0].res == 0.95
+    assert effective_inst(base, 0) == 0
+    assert !any_track_solo(base.clone())
+    let solo = toggle_solo(base, 1)
+    assert any_track_solo(solo)
+    // Raw audio lanes, VCAs, clips and track VCA assignment.
+    let text = "{\"title\":\"Raw\",\"bpm\":120,\"speed\":6,\"tuning\":{\"type\":\"edo\",\"name\":\"12-EDO\",\"divisions\":12,\"rootHz\":440,\"periodCents\":1200},\"instruments\":[{\"name\":\"Saw\",\"wave\":\"saw\"}],\"tracks\":[{\"name\":\"T\",\"inst\":0}],\"patterns\":[{\"name\":\"P\",\"lines\":4,\"rows\":[[{}],[{}],[{}],[{}]]}],\"order\":[0],\"audioTracks\":[{\"name\":\"Audio 1\",\"gain\":0.9,\"mute\":false}],\"vcas\":[{\"name\":\"VCA 1\",\"gain\":0.9}],\"clips\":[{\"sampleId\":\"s1\",\"row\":0,\"rows\":8,\"gain\":1.0}]}"
+    let raw = darumaz.song.from_drmi(text)?
+    let lane = step_lane_gain(raw.clone(), 0, 1000)
+    assert darumaz.song.audio_lane_view(lane.clone(), 0).gain == 1.5
+    let lane_m = toggle_lane_mute(lane, 0)
+    assert darumaz.song.audio_lane_view(lane_m.clone(), 0).mute
+    let vca = step_vca(raw.clone(), 0, 1)
+    assert darumaz.song.vca_view(vca, 0).gain > 0.9
+    let clip = step_clip_gain(raw.clone(), 0, 1000)
+    assert darumaz.song.clip_view(clip, 0).gain == 1.5
+    let tv = step_track_vca(raw.clone(), 0, 1)
+    assert darumaz.song.raw_number_at(tv.clone(), "tracks", 0, "vca", -1.0) == 0.0
+    let tv_off = step_track_vca(tv, 0, 1)
+    assert darumaz.song.raw_number_at(tv_off, "tracks", 0, "vca", 99.0) == -1.0
+    assert darumaz.song.instrument_param_value(raw, 0, 8) == 8.0
 }

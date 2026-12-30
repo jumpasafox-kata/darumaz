@@ -40,33 +40,60 @@ main Daruma app (TypeScript, Tauri and a Rust audio host):
   found, with a reduced synth (oscillator, lowpass voice filter, ADSR, track
   gain and pan, mono sends to four return buses, master gain).
 
-The window is 1120 × 780 and has four tabs. Its side panels collapse:
-Chordomat's Chord shapes and Tuning's Tuning library fold to slim strips at the
-left (one shared left-panel state), and Tracker's Inspector and Snail Keys' Key
-info fold to slim strips at the right (one shared right-panel state). Each panel
-has a Hide button and each strip has a button that restores the panel. The fold
-state is kept for the session.
+The window is 1120 × 780 and has nine tabs: Pattern, Scroll, Arranger,
+Mixer, Chords, Snail, Tuning, Sound and Rhythm. Its side panels collapse:
+Chordomat's Chord shapes, Tuning's Tuning library and Sound's instrument list
+fold to slim strips at the left (one shared left-panel state), and Pattern's
+Inspector, Scroll's Track instrument and Snail Keys' Key info fold to slim
+strips at the right (one shared right-panel state). Each panel has a Hide button
+and each strip has a button that restores the panel. The toolbar has Undo and
+Redo for song and Euclid edits (50 states); opening a project or starting a new
+demo clears the history.
 
-- **Tracker**: pattern grid and cell editor.
-- **Chordomat**: shape picker, root, inversion, open voicing, note spelling and
+- **Pattern** (the tracker): pattern stepping, new and duplicated patterns,
+  rows -/+4, order slot chips with add and drop, BPM and speed, track mute and
+  solo, a row grid with cell selection, note stepping, clear, and quick
+  effect-command presets (codes such as `0F0`; stored and saved, not performed
+  by the renderer yet).
+- **Scroll** (Piano Scroll): a canvas piano-roll of the current pattern with
+  pitch guides, beat guides, note and chord bars coloured by track, a velocity
+  strip, a selected-row cursor and click-to-select row and track.
+- **Arranger**: the order list with Pick, move left, move right and remove per
+  slot, add current/drop last, BPM/Speed/Swing, and a timeline canvas with
+  pattern blocks, clip lane, video lane (starting at the video's `startRow`)
+  and tempo markers, plus an audio clip list with gain controls and counts of
+  lanes, clips and automation curves.
+- **Mixer**: master fader, swing, per-track fader, pan, four post-fader sends
+  A–D, mute, solo, VCA group assignment, voices, per-track swing override and
+  solo-safe; four return buses with gain, pan, cutoff and resonance; VCA group
+  faders; audio lane faders and mutes; and Add instrument in the header.
+- **Chords**: shape picker, root, inversion, open voicing, note spelling and
   mood readout, and a button that writes the voiced chord into the selected
   cell at a quarter-note length.
 - **Snail Keys**: the actual curved Archimedean spiral, drawn on a canvas with
   one piano-like key per degree of the current tuning. It shows up to three laps
-  (an octave per lap), capped at 96 keys, so tunings with 32 or more keys per
-  octave stop earlier. Dark keys are red-tinted, the root is bright red and
-  amber dots mark each lap start. Hovering a key outlines it and reads its note,
-  degree, cents and frequency; clicking a key sets the Chordomat root. Origin
-  buttons move the window along the spiral, and Previous key / Next key step the
-  root for keyboard and screen-reader use. The Key info side panel can collapse
-  to a slim Info strip.
+  (an octave per lap), capped at 96 keys. Hovering a key outlines it and reads
+  its note, degree, cents and frequency; clicking a key sets the Chordomat root.
+  Origin buttons move the window along the spiral, and Previous key / Next key
+  step the root. The Key info side panel collapses to a slim Info strip.
 - **Tuning**: a 127-tuning library (22 EDO presets, 7 historic systems, 8
-  maqamat, all 90 Sevish scales grouped by the pack's four categories), a
-  keyboard map selector, all 21 notations, and a note-name and cents grid for
-  every key of the period. The notation applies to every note column.
-  Repeated pitch entries in nine measured World Scales files (including
-  Slendro's repeated root) are collapsed to one step, so no zero-width notes
-  remain.
+  maqamat, all 90 Sevish scales grouped by category), a keyboard map selector,
+  all 21 notations, and a note-name and cents grid for every key of the period.
+  Repeated pitch entries in nine measured World Scales files are collapsed to
+  one step.
+- **Sound**: instrument list with New, Duplicate and Remove; oscillator vs
+  sample-zone source; eight legacy waveforms; the 24 Plaits engines with
+  harmonics, timbre, morph, aux, LPG decay and colour; ADSR, cutoff, resonance,
+  gain and pan; legacy FM ratio and index; glide ticks and mono; all 15 vector
+  shapes with each shape's own parameter count (6–10), labels, ranges, steps and
+  defaults; and readouts for inserts, sampler zones, plugin slots, modulation
+  and automation. Changing the vector shape loads that shape's defaults. Model
+  and vector edits save into the raw instrument; glide and mono are saved but
+  not rendered by `edo-host` yet.
+- **Rhythm**: the Euclid generator. Lines carry track, pulses, steps, rotation,
+  note and velocity; seeded lines make a 5/8, 3/8 and 7/16 polyrhythm; figure
+  and pattern previews update live; Fill pattern writes each line's onsets into
+  its own track.
 
 Open and Save use `~/Darumaz.drmi`. Render WAV and Play use `~/Darumaz.wav`.
 When `edo-host` is found, Render WAV and Play use the full native engine and
@@ -85,10 +112,15 @@ native engine for audio:
   no file dialogs.
 - Tracker step effects (arpeggio, slides, vibrato, fades, filter commands) are
   read, saved and editable, but neither renderer performs them yet.
-- Video tracks are kept in the project and listed by `inspect`, but the window
-  has no video lane or video preview. Audio recording, punch controls, clip
-  editing, automation lanes, Piano Keys, PolyMetatron, MIDI export, undo/redo,
-  the plugin browser and the full mixer are not in the Blood window.
+- The window does not play the reference video. Audio recording/punch,
+  sampler/keyboard-map editing, clip creation/trimming, track freeze controls,
+  automation curve drawing, Piano Keys audition, MIDI export, the plugin
+  browser, Preferences, the Guide, text fields for song/track names, and
+  PolyMetatron's seeded generator are not in the Blood window.
+- Pattern automation curves are kept across save/load, copied by pattern
+  duplicate and counted in Arranger and Sound, but not drawn or rendered.
+  Track swing overrides, solo-safe, glide and mono are saved but not passed to
+  `edo-host`.
 - The host bridge sends filtermangler insert stages, but kijambiya filter banks
   and gates, sidechain ducking, plugin effects on inserts, the modular audio
   routing graph and automation lanes are kept in the project but not rendered.
@@ -115,7 +147,7 @@ transitive packages) to a commit of `anomalyco/blood`.
 ```
 cd blood
 blood check && blood lint
-blood test                                             # 66 tests
+blood test                                             # 77 tests
 blood build darumaz.gui.main -o ../darumaz             # native Darumaz window
 blood build darumaz.main -o ../darumaz-cli             # command-line core
 ```
