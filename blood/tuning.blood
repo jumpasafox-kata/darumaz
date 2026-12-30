@@ -511,7 +511,21 @@ pub fn parse_scl(text: str, filename: str) -> Option<Tuning> {
         ints[pos] = kint
         j += 1
     }
-    .Some(scale_with_intervals(name, period, C0_HZ, steps, ints))
+    // Collapse repeated steps: the World Scales pack repeats measured pitches
+    // (Slendro repeats its root too), and a zero-width step is not a note.
+    // The first spelling survives.
+    let uniq = Vec.new<f64>()
+    let uniq_i = Vec.new<str>()
+    let u: u64 = 0
+    while u < steps.len() {
+        let c = steps.get_cloned(u) ?? 0.0
+        if uniq.len() == 0 || c - (uniq.get_cloned(uniq.len() - 1) ?? 0.0) > 0.000001 {
+            uniq.push(c)
+            uniq_i.push(ints.get_cloned(u) ?? "")
+        }
+        u += 1
+    }
+    .Some(scale_with_intervals(name, period, C0_HZ, uniq, uniq_i))
 }
 
 /// Parse a Scala `.kbm` keyboard mapping file. None when it is too short.

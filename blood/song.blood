@@ -544,7 +544,7 @@ pub fn fx_preset(i: u64) -> Option<Fx> {
     else if i == 12 { .Some(Fx { cmd: 17, val: 128 }) }
     else if i == 13 { .Some(Fx { cmd: 18, val: 128 }) }
     else if i == 14 { .Some(Fx { cmd: 19, val: 128 }) }
-    else if i == 15 { .Some(Fx { cmd: 12, val: 16 }) }
+    else if i == 15 { .Some(Fx { cmd: 21, val: 16 }) }
     else { .None }
 }
 
@@ -564,13 +564,13 @@ pub fn fx_preset_name(i: u64) -> str {
     else if i == 12 { "H80 high-pass" }
     else if i == 13 { "I80 band-pass" }
     else if i == 14 { "J80 drive" }
-    else if i == 15 { "C10 fade out" }
+    else if i == 15 { "L10 fade out" }
     else { "none" }
 }
 
 /// A copy of a cell with its effect command replaced.
 pub fn cell_with_fx(cell: Cell, fx: Option<Fx>) -> Cell {
-    Cell { fx: fx.clone(), ..cell.clone() }
+    Cell { fx: fx, ..cell.clone() }
 }
 
 /// A copy of a pattern with a new row count: growing adds empty rows with the
@@ -613,13 +613,13 @@ pub fn pattern_resize(s: Song, p: u64, delta: i64) -> Song {
     out
 }
 
-/// Append a new 16-row pattern with one cell per track.
+/// Append a new 64-row pattern with one cell per track.
 pub fn add_pattern(s: Song) -> Song {
     let out = s.clone()
     let cols = if out.tracks.len() > 0 { out.tracks.len() } else { 3 }
-    let rows = empty_rows(16, cols)
+    let rows = empty_rows(64, cols)
     let name = "Pattern ${out.patterns.len() + 1}"
-    out.patterns.push(Pattern { name, lines: 16, rows })
+    out.patterns.push(Pattern { name, lines: 64, rows })
     out
 }
 
@@ -1894,6 +1894,8 @@ test "effect commands format, preset and round trip through drmi" {
     assert fx_preset(0).is_none()
     assert fx_preset_name(1) == "0F0 arpeggio"
     assert fx_preset_name(8) == "A40 volume"
+    assert fx_preset_name(15) == "L10 fade out"
+    assert fx_text(fx_preset(15) ?? Fx { cmd: 0, val: 0 }) == "L10"
     let p1 = fx_preset(1) ?? Fx { cmd: 0, val: 0 }
     assert fx_text(p1) == "0F0"
     let s = demo(12)
@@ -1926,8 +1928,8 @@ test "pattern resize, add, duplicate and order append" {
     assert capped.patterns[1].lines == 256
     let added = add_pattern(base)
     assert added.patterns.len() == 3
-    assert added.patterns[2].lines == 16
-    assert added.patterns[2].rows.len() == 16
+    assert added.patterns[2].lines == 64
+    assert added.patterns[2].rows.len() == 64
     assert added.patterns[2].rows[0].len() == 3
     let duped = duplicate_pattern(base, 1)
     assert duped.patterns.len() == 3

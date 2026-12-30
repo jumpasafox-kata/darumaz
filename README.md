@@ -46,6 +46,9 @@ The window is 1120 × 780 and has four tabs:
   maqamat, all 90 Sevish scales grouped by the pack's four categories), a
   keyboard map selector, all 21 notations, and a note-name and cents grid for
   every key of the period. The notation applies to every note column.
+  Repeated pitch entries in nine measured World Scales files (including
+  Slendro's repeated root) are collapsed to one step, so no zero-width notes
+  remain.
 
 Open and Save use `~/Darumaz.drmi`. Render WAV and Play use `~/Darumaz.wav`.
 On macOS, Play starts `afplay` in the background and Stop ends it.

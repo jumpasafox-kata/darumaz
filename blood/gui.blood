@@ -80,16 +80,6 @@ fn c_key() -> ui.Color { ui.Color.from_rgb(0x281c20u32, 1.0) }
 
 // ---- pure helpers ----------------------------------------------------------
 
-fn filled_steps(count: u64, step: f64) -> Vec<f64> {
-    let out = Vec.new<f64>()
-    let i: u64 = 0
-    while i < count {
-        out.push(i.to_f64() * step)
-        i += 1
-    }
-    out
-}
-
 /// The tuning library category chips: 0-4 are the Sevish Tunings Pack
 /// groups (all, Eikosany, No Octaves, Regular Temperaments, World Scales),
 /// 5 is the historic systems, 6 the maqamat and 7 the EDO presets.
@@ -140,6 +130,23 @@ pub fn notation_label(i: u64) -> str {
     "Names"
 }
 
+/// The keyboard-map picker index for a tuning: 1..=9 for a map already
+/// attached (a Sevish scale can carry its matching pack map), else 0.
+pub fn kbm_choice_for(t: darumaz.tuning.Tuning) -> u64 {
+    if t.kbm is .Some(k) {
+        let maps = darumaz.sevish.kbms()
+        let i: u64 = 0
+        while i < maps.len() {
+            let m = maps.get_cloned(i) ?? maps[0].clone()
+            if m.name == k.name {
+                return i + 1
+            }
+            i += 1
+        }
+    }
+    0
+}
+
 /// A degree written in the chosen notation.
 pub fn degree_label(t: darumaz.tuning.Tuning, degree: i64, notation: str) -> str {
     if notation == "names" {
@@ -151,17 +158,20 @@ pub fn degree_label(t: darumaz.tuning.Tuning, degree: i64, notation: str) -> str
 
 /// One-line label for a tracker cell.
 pub fn cell_label_with(t: darumaz.tuning.Tuning, c: darumaz.song.Cell, notation: str) -> str {
+    let fx_suffix = if c.fx is .Some(f) { " ${darumaz.song.fx_text(f)}" } else { "" }
     if c.note is .Some(n) {
         if n < 0.0 {
-            return if n == -1.0 { "OFF" } else { "CUT" }
+            let mark = if n == -1.0 { "OFF" } else { "CUT" }
+            return "$mark$fx_suffix"
         }
         let name = degree_label(t, n.to_i64(), notation)
-        let fx_suffix = if c.fx is .Some(f) { " ${darumaz.song.fx_text(f)}" } else { "" }
         if c.chord.len() > 0 {
             "$name$fx_suffix +${c.chord.len()}"
         } else {
             "$name$fx_suffix"
         }
+    } else if c.fx is .Some(_) {
+        darumaz.song.fx_text(c.fx ?? darumaz.song.Fx { cmd: 0, val: 0 })
     } else {
         "..."
     }
@@ -1087,7 +1097,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                     s.song.tuning = t
                     s.root = 4 * s.song.tuning.divisions.to_i64()
                     s.origin = s.root
-                    s.kbm_choice = 0
+                    s.kbm_choice = kbm_choice_for(s.song.tuning)
                     s.status = "Sevish ${e.category}: ${e.name} · ${e.notes} notes · ${e.file_name}"
                 }
             }
@@ -1099,7 +1109,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                 s.song.tuning = item.tuning.clone()
                 s.root = 4 * item.tuning.divisions.to_i64()
                 s.origin = s.root
-                s.kbm_choice = 0
+                s.kbm_choice = kbm_choice_for(s.song.tuning)
                 let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(item.tuning), 3)
                 s.status = "Historic tuning: ${item.tuning.name} · $stp cents per step"
             }
@@ -1111,7 +1121,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                 s.song.tuning = item.tuning.clone()
                 s.root = 4 * item.tuning.divisions.to_i64()
                 s.origin = s.root
-                s.kbm_choice = 0
+                s.kbm_choice = kbm_choice_for(s.song.tuning)
                 let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(item.tuning), 3)
                 s.status = "Maqam: ${item.tuning.name} · $stp cents per step"
             }
@@ -1201,6 +1211,12 @@ test "cell labels follow the chosen notation" {
     assert cell_label_with(t, c, "sargam") == "Sa4"
     assert cell_label_with(t, c, "glyph") == "\u{2801}4"
     assert degree_label(t, 48, "trigram") == "\u{2630}\u{2630}4"
+    // An effect-only cell shows its command instead of "...".
+    let fx_cell = darumaz.song.cell_with_fx(darumaz.song.empty_cell(), darumaz.song.fx_preset(8))
+    assert cell_label_with(t, fx_cell, "names") == "A40"
+    let chopi = darumaz.sevish.tuning_for("Chopi Xylophone") ?? darumaz.tuning.edo(12)
+    assert kbm_choice_for(chopi) > 0
+    assert kbm_choice_for(t) == 0
 }
 
 test "cell label names notes, chords and markers" {
