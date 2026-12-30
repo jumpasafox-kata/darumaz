@@ -26,12 +26,19 @@ main Daruma app (TypeScript, Tauri and a Rust audio host):
   with cell selection, note stepping, clear, and quick effect-command presets
   (codes such as `0F0`; stored and saved, not performed by the renderer yet).
 - **Song model**: reads and writes Daruma's `.drmi` project JSON, including
-  effect commands, sends, returns, swing, tempo lane and keyboard maps. The CLI
-  `chord` command patches one cell in place and keeps every field the Blood
-  model does not track (samples, unsupported inserts).
-- **Renderer**: 16-bit stereo WAV at 44.1 kHz, with a reduced version of the
-  app's synth (oscillator, lowpass voice filter, `filtermangler` insert stages,
-  ADSR, track gain and pan, mono sends to four return buses, master gain).
+  effect commands, sends, returns, swing, tempo lane and keyboard maps. Saves
+  and `chord` keep every field the Blood model does not edit: samples, zones,
+  clips, audio lanes, video, plugin slots and state, vector shapes, Plaits
+  models, modulation matrices, VCA data and extra fx.
+- **Full engine bridge**: when `edo-host` is present (bundled in `Darumaz.app`
+  on Apple Silicon, or found in the Daruma app), Render WAV, Play and
+  `--engine host` render with Daruma's native engine: Plaits voices, Sternmull
+  vector shapes, samples and zones, audio clips on lanes 17/18/19, hosted AU,
+  CLAP and VST3 plugins with saved state, modulation matrices, filtermangler
+  inserts, returns, lane faders and VCA gains.
+- **Fallback renderer**: 16-bit stereo WAV at 44.1 kHz when `edo-host` is not
+  found, with a reduced synth (oscillator, lowpass voice filter, ADSR, track
+  gain and pan, mono sends to four return buses, master gain).
 
 The window is 1120 × 780 and has four tabs. Its side panels collapse:
 Chordomat's Chord shapes and Tuning's Tuning library fold to slim strips at the
@@ -62,32 +69,36 @@ state is kept for the session.
   remain.
 
 Open and Save use `~/Darumaz.drmi`. Render WAV and Play use `~/Darumaz.wav`.
+When `edo-host` is found, Render WAV and Play use the full native engine and
+render at 48 kHz; without it they fall back to the Blood renderer at 44.1 kHz.
 On macOS, Play starts `afplay` in the background and Stop ends it.
 
 ## Differences from Daruma
 
-Darumaz is a smaller second implementation, not a full copy of Daruma:
+Darumaz uses its own Blood window and, when `edo-host` is installed, the same
+native engine for audio:
 
 - Snail Keys draws its spiral on a canvas: the Key info side panel carries the
   note names, cents and frequency, and lap starts are amber dots without lap
   numbers.
 - Open, Save, render and playback use fixed paths in the home folder; there are
   no file dialogs.
-- Effect commands are read, saved and edited as data, but the Blood renderer
-  does not perform the step effects yet. Automation lanes, Piano Keys,
-  PolyMetatron, MIDI export, undo/redo, the plugin browser and the full mixer
-  are not in the Blood window.
-- The renderer simplifies the app's Plaits voices: saw, square, pulse,
+- Tracker step effects (arpeggio, slides, vibrato, fades, filter commands) are
+  read, saved and editable, but neither renderer performs them yet.
+- Video tracks are kept in the project and listed by `inspect`, but the window
+  has no video lane or video preview. Audio recording, punch controls, clip
+  editing, automation lanes, Piano Keys, PolyMetatron, MIDI export, undo/redo,
+  the plugin browser and the full mixer are not in the Blood window.
+- The host bridge sends filtermangler insert stages, but kijambiya filter banks
+  and gates, sidechain ducking, plugin effects on inserts, the modular audio
+  routing graph and automation lanes are kept in the project but not rendered.
+  Comb and ladder filter types fall back to lowpass in the fallback renderer.
+- The fallback Blood renderer simplifies Plaits voices: saw, square, pulse,
   triangle and sine are classic oscillators, noise is deterministic white
   noise, FM is two-operator sine FM, and super is four detuned saws.
-- It does not support kijambiya filter banks and their gates, sidechain
-  ducking, hosted plugins, the app's Plaits voice models, vector shapes, sample
-  zones, the modulation matrix, VCA groups, audio tracks and video, comb and
-  ladder filter types (they fall back to lowpass), or the output trim and
-  limiter. These devices are ignored when a project is read, and a `to_drmi`
-  round trip drops switched-off and unsupported insert devices.
-- The Tauri app, web UI, native Rust audio host and installer packaging for
-  those stay in the main Daruma repository.
+- The Tauri window, web UI and native Rust source stay in the main Daruma
+  repository; `assets/edo-host-macos-arm64` bundles the built host for Apple
+  Silicon Macs.
 
 ## Requirements
 
@@ -104,7 +115,7 @@ transitive packages) to a commit of `anomalyco/blood`.
 ```
 cd blood
 blood check && blood lint
-blood test                                             # 60 tests
+blood test                                             # 66 tests
 blood build darumaz.gui.main -o ../darumaz             # native Darumaz window
 blood build darumaz.main -o ../darumaz-cli             # command-line core
 ```
@@ -118,8 +129,8 @@ sh install.sh
 ```
 
 The script builds the window and CLI, installs `Darumaz.app` in `/Applications`
-with the red icon (`Darumaz.icns`), and copies the CLI to
-`~/.local/bin/darumaz`. The bundle identifier is `com.roseaudio.darumaz`. The
+with the red icon (`Darumaz.icns`), bundles `edo-host` when available, and
+copies the CLI to `~/.local/bin/darumaz`. The bundle identifier is `com.roseaudio.darumaz`. The
 bundle is ad-hoc signed for local use.
 
 - `sh install.sh "$HOME/Applications"` installs the app in another folder.
@@ -146,6 +157,7 @@ bundle is ad-hoc signed for local use.
 ./darumaz-cli chord examples/demo-31edo.drmi out.drmi --shape maj7 --pattern 0 --row 2 --track 1 --length 2
 ./darumaz-cli inspect examples/demo-31edo.drmi        # project summary
 ./darumaz-cli render examples/demo-31edo.drmi song.wav --seconds 0
+./darumaz-cli render examples/demo-31edo.drmi song.wav --engine host  # full edo-host engine
 ./darumaz-cli render examples/demo-31edo.drmi stem.wav --track 1  # one track as a stem
 ```
 

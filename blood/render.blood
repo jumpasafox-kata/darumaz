@@ -43,6 +43,10 @@ pub struct Event {
     pub gate: f64
     pub degree: f64
     pub track: u64
+    /// Instrument slot the cell or track selects.
+    pub inst: u64
+    /// Velocity 0..=1, before track, instrument and master gain.
+    pub vel: f64
     pub wave: str
     pub attack: f64
     pub decay: f64
@@ -217,6 +221,8 @@ pub fn events(s: darumaz.song.Song) -> Vec<Event> {
                                         gate,
                                         degree,
                                         track: tr,
+                                        inst: inst_idx,
+                                        vel,
                                         wave: ins.wave.clone(),
                                         attack: ins.attack,
                                         decay: ins.decay,

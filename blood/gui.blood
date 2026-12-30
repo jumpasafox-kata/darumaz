@@ -2,7 +2,8 @@
 ///
 /// The window has four views: Tracker, Chordomat, Snail Keys and Tuning.
 /// Projects are read and written as `.drmi` files. Rendering and playback use
-/// the Blood renderer and macOS `afplay`.
+/// `edo-host` when it is installed (Plaits, vector shapes, samples, clips and
+/// hosted plugins), fall back to the Blood renderer, and play through `afplay`.
 namespace darumaz.gui
 
 @derive(Copy, Eq)
@@ -288,13 +289,22 @@ fn save_song(s: App) -> bool needs { std.sys.Fs } {
     !failed
 }
 
-fn render_wav_file(s: App) -> bool needs { std.sys.Fs } {
+/// Render the current song to the WAV path. Returns 0 on failure, 1 when
+/// edo-host rendered it, 2 when the Blood renderer did.
+fn render_wav_file(s: App) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    // Prefer the full native engine when edo-host is present: it plays the
+    // saved Plaits voices, vectors, samples, clips and plugin slots.
+    if darumaz.host.find_host() is .Some(_) {
+        if darumaz.host.render(s.song.clone(), 0.0, s.wav_path.clone()) {
+            return 1
+        }
+    }
     let wav = darumaz.render.render(s.song, 0.0)
     let failed = false
     std.sys.Fs.write_atomic(s.wav_path, wav.clone()) catch {
         std.sys.IoError { .. } => { failed = true }
     }
-    !failed
+    if failed { 0 } else { 2 }
 }
 
 fn process_ok(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
@@ -1102,7 +1112,11 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             }
         }
         .Render => {
-            if render_wav_file(s) {
+            let engine = render_wav_file(s)
+            if engine == 1 {
+                let secs = darumaz.tuning.fixed(darumaz.host.duration(s.song.clone(), 0.0), 1)
+                s.status = "Rendered ${s.wav_path} (${secs} s, 48 kHz stereo WAV, edo-host)"
+            } else if engine == 2 {
                 let secs = darumaz.tuning.fixed(darumaz.song.order_seconds(s.song), 1)
                 s.status = "Rendered ${s.wav_path} (${secs} s, 44.1 kHz stereo WAV)"
             } else {
@@ -1112,10 +1126,15 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
         .Play => {
             stop_wav(s.wav_path.clone())
             s.playing = false
-            if render_wav_file(s) {
+            let engine = render_wav_file(s)
+            if engine > 0 {
                 if play_wav(s.wav_path.clone()) {
                     s.playing = true
-                    s.status = "Playing ${s.wav_path}"
+                    if engine == 1 {
+                        s.status = "Playing ${s.wav_path} (edo-host)"
+                    } else {
+                        s.status = "Playing ${s.wav_path}"
+                    }
                 } else {
                     s.status = "Could not start afplay"
                 }

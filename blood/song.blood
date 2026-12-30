@@ -132,6 +132,10 @@ pub struct Song {
     pub tempo_lane: Vec<TempoPoint>
     /// The four return buses the track sends feed.
     pub returns: Vec<ReturnBus>
+    /// The parsed `.drmi` this song came from, so a save keeps every field
+    /// the tracker does not edit: samples, zones, clips, audio lanes, video,
+    /// plugin slots, vector shapes, Plaits voices, modulation and extra fx.
+    pub raw: Option<std.json.Value>
 }
 
 /// Filter type number for a `.drmi` filter name.
@@ -1254,11 +1258,65 @@ pub fn from_drmi(text: str) -> Song fails { std.json.Bad } {
         swing: jf(root, "swing", 0.0),
         tempo_lane,
         returns: returns_from_json(root),
+        raw: .Some(root.clone()),
+    }
+}
+
+priv fn raw_root_of(s: Song) -> std.json.Value {
+    if s.raw is .Some(r) {
+        r.clone()
+    } else {
+        std.json.Value.Null
+    }
+}
+
+priv fn raw_item(arr: std.json.Value, idx: u64) -> std.json.Value {
+    if arr is std.json.Value.List { items } {
+        if idx < items.len() {
+            return items.get(idx).clone()
+        }
+    }
+    std.json.Value.Null
+}
+
+priv fn is_written_key(kind: u64, key: str) -> bool {
+    if kind == 0 {
+        key == "title" || key == "bpm" || key == "speed" || key == "swing" || key == "tempoLane" || key == "masterGain" || key == "returns" || key == "tuning" || key == "tracks" || key == "instruments" || key == "patterns" || key == "order"
+    } else if kind == 1 {
+        key == "name" || key == "voices" || key == "gain" || key == "pan" || key == "mute" || key == "solo" || key == "inst" || key == "swing" || key == "sends"
+    } else if kind == 2 {
+        key == "name" || key == "wave" || key == "attack" || key == "decay" || key == "sustain" || key == "release" || key == "gain" || key == "pan" || key == "cutoff" || key == "res" || key == "fmRatio" || key == "fmIndex"
+    } else {
+        key == "name" || key == "gain" || key == "pan" || key == "type" || key == "cutoff" || key == "res"
+    }
+}
+
+/// Write every member of `raw` that the tracker does not write itself. `kind`
+/// is 0 for the song root, 1 for a track, 2 for an instrument and 3 for a
+/// return bus.
+priv fn write_raw_extras(mut w: std.json.Writer, raw: std.json.Value, kind: u64) {
+    if raw is std.json.Value.Object { keys, values } {
+        let i: u64 = 0
+        while i < keys.len() {
+            let k = keys.get(i).clone()
+            if !is_written_key(kind, k.clone()) {
+                w.key(k.clone())
+                w.value(values.get(i).clone())
+            }
+            i += 1
+        }
     }
 }
 
 /// Write a song as `.drmi` JSON, in the shape the web and native apps read.
+/// When the song came from a file, all fields the tracker does not edit —
+/// samples, zones, clips, audio lanes, video, plugin slots, vector shapes,
+/// Plaits voices, modulation and extra fx — are copied back from that file.
 pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
+    let raw_root = raw_root_of(s)
+    let raw_returns = jget(raw_root, "returns")
+    let raw_tracks = jget(raw_root, "tracks")
+    let raw_instruments = jget(raw_root, "instruments")
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("title", s.title)
@@ -1288,6 +1346,7 @@ pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
             w.field_str("type", filter_kind_name(bus.kind))
             w.field_f64("cutoff", bus.cutoff)
             w.field_f64("res", bus.res)
+            write_raw_extras(mut w, raw_item(raw_returns, i), 3)
             w.end_object()
             i += 1
         }
@@ -1375,6 +1434,7 @@ pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
                     si += 1
                 }
             })
+            write_raw_extras(mut w, raw_item(raw_tracks, i), 1)
             w.end_object()
             i += 1
         }
@@ -1396,7 +1456,11 @@ pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
             w.field_f64("res", ins.res)
             w.field_f64("fmRatio", ins.fm_ratio)
             w.field_f64("fmIndex", ins.fm_index)
-            if ins.fx.len() > 0 {
+            let raw_ins = raw_item(raw_instruments, i)
+            // An instrument read from a file keeps its whole fx list, including
+            // devices the tracker does not model; only a new instrument writes
+            // the tracker's own filtermangler list.
+            if !raw_ins.is_object() && ins.fx.len() > 0 {
                 w.field_array("fx", { w =>
                     let fi: u64 = 0
                     while fi < ins.fx.len() {
@@ -1424,6 +1488,7 @@ pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
                     }
                 })
             }
+            write_raw_extras(mut w, raw_ins, 2)
             w.end_object()
             i += 1
         }
@@ -1504,6 +1569,7 @@ pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
             i += 1
         }
     })
+    write_raw_extras(mut w, raw_root, 0)
     w.end_object()
     w.finish_bytes().to_str()?
 }
@@ -1600,6 +1666,7 @@ pub fn demo(divisions: u64) -> Song {
         swing: 0.0,
         tempo_lane: Vec.new<TempoPoint>(),
         returns: default_returns(),
+        raw: .None,
     }
 }
 

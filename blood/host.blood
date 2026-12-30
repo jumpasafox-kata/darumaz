@@ -1,0 +1,1265 @@
+/// The bridge from a Darumaz song to the native `edo-host` renderer.
+///
+/// The Blood renderer covers the tracker core. This module writes the host's
+/// script format so the same engine the Tauri app uses can render the full
+/// project: Plaits voices, vector shapes, samples and zones, audio clips,
+/// modulation matrices, insert filters and hosted plugins (AU, CLAP, VST3).
+namespace darumaz.host
+
+pub const HOST_RATE: f64 = 48000.0
+const CLIP_TRACK: u64 = 17
+const AUDIO_TRACK_BASE: u64 = 18
+const MAX_AUDIO_TRACKS: u64 = 2
+const MAX_HOST_INST: u64 = 16
+
+priv fn jget(v: std.json.Value, key: str) -> std.json.Value {
+    v.get(key) ?? std.json.Value.Null
+}
+
+priv fn jf(v: std.json.Value, key: str, fallback: f64) -> f64 {
+    jget(v, key).as_f64() ?? fallback
+}
+
+priv fn ju(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    jget(v, key).as_u64() ?? fallback
+}
+
+priv fn jb(v: std.json.Value, key: str, fallback: bool) -> bool {
+    jget(v, key).as_bool() ?? fallback
+}
+
+priv fn js(v: std.json.Value, key: str, fallback: str) -> str {
+    let got = jget(v, key)
+    if got.as_str() is .Some(text) {
+        text.clone()
+    } else {
+        fallback
+    }
+}
+
+priv fn item(arr: std.json.Value, idx: u64) -> std.json.Value {
+    if arr is std.json.Value.List { items } {
+        if idx < items.len() {
+            return items.get(idx).clone()
+        }
+    }
+    std.json.Value.Null
+}
+
+priv fn clampf(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+priv fn raw_root_of(s: darumaz.song.Song) -> std.json.Value {
+    if s.raw is .Some(r) {
+        r.clone()
+    } else {
+        std.json.Value.Null
+    }
+}
+
+priv fn raw_inst(s: darumaz.song.Song, idx: u64) -> std.json.Value {
+    item(jget(raw_root_of(s), "instruments"), idx)
+}
+
+priv fn source_is_sample(inst_raw: std.json.Value) -> bool {
+    js(inst_raw, "source", "") == "sample"
+}
+
+/// Frames in a `.drmi` sample: 16-bit LE PCM, one or two channels, base64.
+priv fn sample_frames(entry: std.json.Value) -> u64 {
+    let data = js(entry, "data", "")
+    let n = data.len()
+    if n < 4 {
+        return 0
+    }
+    let pad = if std.text.ends_with(data.clone(), "==") {
+        2
+    } else if std.text.ends_with(data.clone(), "=") {
+        1
+    } else {
+        0
+    }
+    let bytes = (n / 4) * 3 - pad
+    let ch = clampf(ju(entry, "channels", 1).to_f64(), 1.0, 2.0).to_u64()
+    bytes / (2 * ch)
+}
+
+/// Convert the `.drmi` 16-bit LE base64 PCM to the interleaved f32 LE base64
+/// the host's `smp` message takes.
+pub fn encode_pcm16_to_f32(data: str) -> Option<str> {
+    let bytes = std.enc.base64_decode_vec(data, std.enc.Base64.Standard) catch {
+        std.Malformed { .. } => return .None,
+    }
+    let count = bytes.len() / 2
+    let out = Vec.new<u8>()
+    let i: u64 = 0
+    while i < count {
+        let lo = (bytes.get_cloned(i * 2) ?? 0).to_u64()
+        let hi = (bytes.get_cloned(i * 2 + 1) ?? 0).to_u64()
+        let u = lo + hi * 256
+        let sv = if u >= 32768 {
+            u.to_f64() - 65536.0
+        } else {
+            u.to_f64()
+        }
+        let f = (sv / 32768.0).to_f32()
+        out.push_u32_le(std.f32.to_bits(f))
+        i += 1
+    }
+    .Some(std.enc.base64_str(out.view_of(), std.enc.Base64.Standard))
+}
+
+struct Win {
+    start: f64
+    end: f64
+    loop_on: bool
+    loop_start: f64
+    loop_end: f64
+}
+
+priv fn frac_of(value: f64, frames: f64, fallback: f64) -> f64 {
+    if value > 0.0 && frames > 0.0 {
+        clampf(value / frames, 0.0, 1.0)
+    } else {
+        fallback
+    }
+}
+
+priv fn zone_window(zone: std.json.Value, sample: std.json.Value) -> Win {
+    let frames = sample_frames(sample).to_f64()
+    if frames <= 0.0 {
+        return Win { start: 0.0, end: 1.0, loop_on: false, loop_start: 0.0, loop_end: 1.0 }
+    }
+    let start = frac_of(jf(zone, "start", 0.0), frames, 0.0)
+    let end = frac_of(jf(zone, "end", 0.0), frames, 1.0)
+    if end < start + 0.0005 {
+        end = start + 0.0005
+    }
+    let lp = jget(zone, "loop")
+    let loop_start = frac_of(jf(lp, "start", 0.0), frames, start)
+    let loop_on = jb(lp, "on", false)
+    let loop_end = frac_of(jf(lp, "end", 0.0), frames, end)
+    if loop_start < start {
+        loop_start = start
+    }
+    if loop_end < start + 0.0005 {
+        loop_end = start + 0.0005
+    }
+    Win { start, end, loop_on, loop_start, loop_end }
+}
+
+priv fn write_win_fields(mut w: std.json.Writer, win: Win) {
+    w.field_f64("start", win.start)
+    w.field_f64("end", win.end)
+    w.field_bool("loop", win.loop_on)
+    w.field_f64("loopStart", win.loop_start)
+    w.field_f64("loopEnd", win.loop_end)
+}
+
+priv fn zone_gain(zone: std.json.Value) -> f64 {
+    let db = clampf(jf(zone, "gain", 0.0), -60.0, 12.0)
+    std.f64.pow(10.0, db / 20.0)
+}
+
+/// The first unmuted zone in `inst_raw` that answers this degree and velocity.
+priv fn pick_zone(inst_raw: std.json.Value, degree: f64, vel127: f64) -> Option<u64> {
+    let zones = jget(inst_raw, "zones")
+    if zones is std.json.Value.List { items } {
+        let i: u64 = 0
+        while i < items.len() {
+            let z = items.get(i).clone()
+            if !jb(z, "mute", false) {
+                let lo = jf(z, "lo", 0.0)
+                let hi = jf(z, "hi", 127.0)
+                let dlo = if lo < hi { lo } else { hi }
+                let dhi = if lo < hi { hi } else { lo }
+                let vlo = jf(z, "velLo", 0.0)
+                let vhi = jf(z, "velHi", 127.0)
+                let lv = if vlo < vhi { vlo } else { vhi }
+                let hv = if vlo < vhi { vhi } else { vlo }
+                if degree >= dlo && degree <= dhi && vel127 >= lv && vel127 <= hv {
+                    return .Some(i)
+                }
+            }
+            i += 1
+        }
+    }
+    .None
+}
+
+/// Write the `sample` object for one zone-based note. Returns false when the
+/// zone has no usable buffer.
+priv fn write_zone_sample(mut w: std.json.Writer, samples_raw: std.json.Value, inst_raw: std.json.Value, zone_idx: u64, ratio: f64) -> bool {
+    let zone = item(jget(inst_raw, "zones"), zone_idx)
+    let id = js(zone, "sampleId", "")
+    if id.is_empty() {
+        return false
+    }
+    let sample = jget(samples_raw, id.clone())
+    if sample.is_null() || !sample.is_object() {
+        return false
+    }
+    let win = zone_window(zone, sample)
+    w.begin_object()
+    w.field_str("id", id)
+    w.field_f64("ratio", ratio)
+    w.field_f64("gain", zone_gain(zone))
+    write_win_fields(mut w, win)
+    let ps = jget(zone, "ps")
+    if ps.is_object() {
+        w.field("ps", ps.clone())
+        let key = "zone:${zone_idx}"
+        w.field_str("psKey", key)
+    }
+    w.end_object()
+    true
+}
+
+/// The insert chain the host takes on a note: enabled filtermangler stages in
+/// chain order. A chain with no stages is `null`, which leaves the voice open.
+priv fn write_filter(mut w: std.json.Writer, ins: darumaz.song.Instrument) {
+    if ins.fx.len() == 0 {
+        w.null()
+        return
+    }
+    w.begin_object()
+    w.field_array("stages", { w =>
+        let i: u64 = 0
+        while i < ins.fx.len() {
+            let fx = ins.fx.get_cloned(i) ?? darumaz.song.FilterSpec {
+                kind: 0, cutoff: 16000.0, res: 0.0, drive: 0.0, mix: 1.0, track: 0.0,
+                mod_oct: 0.0, rate: 0.0, lfo_wave: 0, env_a: 0.0, env_d: 0.0, env_s: 0.0, env_amt: 0.0,
+            }
+            w.begin_object()
+            w.field_u64("t", fx.kind)
+            w.field_f64("fc", fx.cutoff)
+            w.field_f64("res", fx.res)
+            w.field_f64("mod", fx.mod_oct)
+            w.field_f64("rate", fx.rate)
+            w.field_f64("ph", 0.0)
+            w.field_f64("gain", 1.0)
+            w.field_f64("drive", fx.drive)
+            w.field_f64("mix", fx.mix)
+            w.field_u64("wave", fx.lfo_wave)
+            w.field_bool("bypass", false)
+            w.field_f64("track", fx.track)
+            w.field_object("env", { w =>
+                w.field_f64("a", fx.env_a)
+                w.field_f64("d", fx.env_d)
+                w.field_f64("s", fx.env_s)
+                w.field_f64("r", 0.1)
+                w.field_f64("amt", fx.env_amt)
+            })
+            w.end_object()
+            i += 1
+        }
+    })
+    w.field_null("gate")
+    w.field_null("duck")
+    w.end_object()
+}
+
+/// The voice an instrument plays: the saved Plaits model, or the waveform
+/// compatibility table from `src/song.ts` for a song written before models.
+priv fn write_filter_field(mut w: std.json.Writer, name: str, ins: darumaz.song.Instrument) {
+    w.key(name)
+    write_filter(mut w, ins)
+}
+
+priv fn write_return_stage_field(mut w: std.json.Writer, name: str, bus: darumaz.song.ReturnBus) {
+    w.key(name)
+    write_return_stage(mut w, bus)
+}
+
+priv fn write_zone_sample_field(mut w: std.json.Writer, samples_raw: std.json.Value, inst_raw: std.json.Value, zone_idx: u64, ratio: f64) {
+    w.key("sample")
+    if !write_zone_sample(mut w, samples_raw, inst_raw, zone_idx, ratio) {
+        w.null()
+    }
+}
+
+priv fn write_model(mut w: std.json.Writer, inst_raw: std.json.Value, ins: darumaz.song.Instrument) {
+    let mv = jget(inst_raw, "model")
+    if mv.is_object() {
+        w.field("model", mv.clone())
+        return
+    }
+    let engine: u64 = 8
+    let harmonics: f64 = 0.5
+    let timbre: f64 = 0.0
+    let morph: f64 = 0.66
+    if ins.wave == "sine" {
+        engine = 13
+        harmonics = 0.0
+        timbre = 0.0
+        morph = 0.0
+    } else if ins.wave == "triangle" {
+        engine = 8
+        harmonics = 0.5
+        timbre = 0.0
+        morph = 0.33
+    } else if ins.wave == "square" {
+        engine = 0
+        harmonics = 0.5
+        timbre = 1.0
+        morph = 0.5
+    } else if ins.wave == "pulse" {
+        engine = 8
+        harmonics = 0.5
+        timbre = 0.0
+        morph = 0.9
+    } else if ins.wave == "noise" {
+        engine = 17
+        harmonics = 1.0
+        timbre = 1.0
+        morph = 0.0
+    } else if ins.wave == "fm" {
+        engine = 10
+        harmonics = clampf(ins.fm_ratio / 8.0, 0.0, 1.0)
+        timbre = clampf(ins.fm_index, 0.0, 1.0)
+        morph = 0.0
+    } else if ins.wave == "super" {
+        engine = 6
+        harmonics = 0.0
+        timbre = 0.5
+        morph = 0.5
+    }
+    w.field_object("model", { w =>
+        w.field_u64("engine", engine)
+        w.field_f64("harmonics", harmonics)
+        w.field_f64("timbre", timbre)
+        w.field_f64("morph", morph)
+        w.field_f64("aux", 0.0)
+        w.field_f64("decay", 0.5)
+        w.field_f64("colour", 0.5)
+    })
+}
+
+priv fn write_tuning(mut w: std.json.Writer, s: darumaz.song.Song) {
+    w.begin_object()
+    w.field_str("t", "tuning")
+    w.field_f64("rootHz", s.tuning.root_hz)
+    w.field_f64("periodCents", s.tuning.period_cents)
+    w.field_f64("divisions", s.tuning.divisions.to_f64())
+    if darumaz.tuning.is_edo(s.tuning) || s.tuning.scale_steps.len() == 0 {
+        w.field_null("steps")
+    } else {
+        w.field_array("steps", { w =>
+            let i: u64 = 0
+            while i < s.tuning.scale_steps.len() {
+                w.value(s.tuning.scale_steps.get_cloned(i) ?? 0.0)
+                i += 1
+            }
+        })
+    }
+    w.end_object()
+}
+
+/// Write the whole sample bank as host `smp` messages.
+priv fn write_samples(mut w: std.json.Writer, raw_root: std.json.Value) {
+    let samples = jget(raw_root, "samples")
+    if samples is std.json.Value.Object { keys, values } {
+        let i: u64 = 0
+        while i < keys.len() {
+            let entry = values.get(i).clone()
+            let data = js(entry, "data", "")
+            let enc = encode_pcm16_to_f32(data)
+            if enc is .Some(d) {
+                w.begin_object()
+                w.field_str("t", "smp")
+                w.field_str("id", keys.get(i).clone())
+                w.field_f64("rate", jf(entry, "rate", 48000.0))
+                w.field_u64("ch", clampf(ju(entry, "channels", 1).to_f64(), 1.0, 2.0).to_u64())
+                w.field_str("d", d)
+                w.end_object()
+            }
+            i += 1
+        }
+    }
+}
+
+priv fn write_return_stage(mut w: std.json.Writer, bus: darumaz.song.ReturnBus) {
+    w.begin_object()
+    w.field_u64("t", bus.kind)
+    w.field_f64("fc", bus.cutoff)
+    w.field_f64("res", bus.res)
+    w.field_f64("mod", 0.0)
+    w.field_f64("rate", 0.0)
+    w.field_f64("ph", 0.0)
+    w.field_f64("gain", 1.0)
+    w.field_f64("drive", 0.0)
+    w.field_f64("mix", 1.0)
+    w.field_u64("wave", 0)
+    w.field_bool("bypass", false)
+    w.field_f64("track", 0.0)
+    w.end_object()
+}
+
+priv fn track_active(s: darumaz.song.Song, tr: u64, any_solo: bool) -> bool {
+    let t = s.tracks.get_cloned(tr) ?? s.tracks[0].clone()
+    !t.mute && (!any_solo || t.solo)
+}
+
+priv fn lane_audible(s: darumaz.song.Song, lane: std.json.Value, any_solo: bool) -> bool {
+    if jb(lane, "mute", false) {
+        return false
+    }
+    let fv = jget(lane, "freezeOf")
+    if fv.is_number() {
+        let src = std.f64.round(fv.as_f64() ?? 0.0).to_u64()
+        if src < s.tracks.len() {
+            return track_active(s, src, any_solo)
+        }
+    }
+    true
+}
+
+/// The clip envelope at an absolute row: level, linear fade in/out, and edge
+/// crossfade, following `clipGainAt` in `src/timing.ts`.
+priv fn clip_gain_at(clip: std.json.Value, abs_row: i64) -> f64 {
+    let start = std.f64.round(jf(clip, "row", 0.0)).to_i64()
+    let length = std.f64.round(jf(clip, "rows", 1.0)).to_i64()
+    let len = if length < 1 { 1 } else { length }
+    if abs_row < start || abs_row >= start + len {
+        return 0.0
+    }
+    let base = clampf(jf(clip, "gain", 0.9), 0.0, 1.0)
+    let xf = clampf(jf(clip, "crossfade", 0.0), 0.0, len.to_f64())
+    let fi = clampf(jf(clip, "fadeIn", 0.0), 0.0, len.to_f64())
+    let fo = clampf(jf(clip, "fadeOut", 0.0), 0.0, len.to_f64())
+    let in_rows = if fi > xf { fi } else { xf }
+    let out_rows = if fo > xf { fo } else { xf }
+    let g: f64 = 1.0
+    let rel = (abs_row - start).to_f64()
+    if in_rows > 0.0 && rel < in_rows {
+        g = g * ((rel + 1.0) / (in_rows + 1.0))
+    }
+    let from_end = (start + len - abs_row).to_f64()
+    if out_rows > 0.0 && rel >= len.to_f64() - out_rows {
+        let tail = if from_end > 0.0 { from_end } else { 0.0 }
+        g = g * (tail / (out_rows + 1.0))
+    }
+    base * clampf(g, 0.0, 1.0)
+}
+
+/// The host channel a clip plays on: 17 for clips without a lane, 18+c for
+/// the two audio lanes.
+priv fn clip_track_of(clip: std.json.Value) -> u64 {
+    if jget(clip, "track").is_number() {
+        AUDIO_TRACK_BASE + clampf(std.f64.round(jf(clip, "track", 0.0)), 0.0, (MAX_AUDIO_TRACKS - 1).to_f64()).to_u64()
+    } else {
+        CLIP_TRACK
+    }
+}
+
+/// First instrument and zone that names `sample_id` (an unmuted zone).
+priv fn clip_voice(insts: std.json.Value, sample_id: str) -> Option<u64> {
+    let n = if insts is std.json.Value.List { items } { items.len() } else { 0 }
+    let cap = if n < MAX_HOST_INST { n } else { MAX_HOST_INST }
+    let i: u64 = 0
+    while i < cap {
+        let zones = jget(item(insts, i), "zones")
+        if zones is std.json.Value.List { items } {
+            let z: u64 = 0
+            while z < items.len() {
+                let zone = items.get(z).clone()
+                if !jb(zone, "mute", false) && js(zone, "sampleId", "") == sample_id {
+                    return .Some(i)
+                }
+                z += 1
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The zone index in `inst_raw` that names `sample_id`, unmuted.
+priv fn clip_zone_index(inst_raw: std.json.Value, sample_id: str) -> Option<u64> {
+    let zones = jget(inst_raw, "zones")
+    if zones is std.json.Value.List { items } {
+        let z: u64 = 0
+        while z < items.len() {
+            let zone = items.get(z).clone()
+            if !jb(zone, "mute", false) && js(zone, "sampleId", "") == sample_id {
+                return .Some(z)
+            }
+            z += 1
+        }
+    }
+    .None
+}
+
+/// Write every audio clip on the timeline as sample note events on the clip
+/// lanes (17 for the original lane, 18/19 for the two audio lanes).
+priv fn write_clips(mut w: std.json.Writer, s: darumaz.song.Song, any_solo: bool, next_gate: u64) {
+    let raw_root = raw_root_of(s)
+    let clips = jget(raw_root, "clips")
+    if !clips.is_array() {
+        return
+    }
+    let row_start = darumaz.song.row_times(s)
+    let order_n = clips.len()
+    let lanes = jget(raw_root, "audioTracks")
+    let insts_raw = jget(raw_root, "instruments")
+    let samples_raw = jget(raw_root, "samples")
+    let ci: u64 = 0
+    while ci < order_n {
+        let clip = item(clips, ci)
+        if clip.is_object() {
+            let sample_id = js(clip, "sampleId", "")
+            let start_row_f = std.f64.round(jf(clip, "row", 0.0))
+            let start_row = if start_row_f < 0.0 { 0 } else { start_row_f.to_u64() }
+            let rows_f = std.f64.round(jf(clip, "rows", 1.0))
+            let length = if rows_f < 1.0 { 1 } else { rows_f.to_u64() }
+            let end_row = start_row + length
+            let lane_def = jget(clip, "track").is_number()
+            let lane_idx = if lane_def {
+                clampf(std.f64.round(jf(clip, "track", 0.0)), 0.0, (MAX_AUDIO_TRACKS - 1).to_f64()).to_u64()
+            } else {
+                0
+            }
+            let lane_raw = if lanes.is_array() && lane_idx < lanes.len() {
+                item(lanes.clone(), lane_idx)
+            } else {
+                std.json.Value.Null
+            }
+            let tr = clip_track_of(clip.clone())
+            // One clip sounds per lane at a time: a later clip on the same
+            // lane replaces the earlier one from its first row.
+            let end_row = start_row + length
+            let overridden = false
+            let cj: u64 = 0
+            while cj < order_n {
+                if cj != ci {
+                    let other = item(clips.clone(), cj)
+                    if other.is_object() && clip_track_of(other.clone()) == tr {
+                        let os_f = std.f64.round(jf(other, "row", 0.0))
+                        if os_f >= 0.0 {
+                            let os = os_f.to_u64()
+                            if os >= start_row && os < end_row && (os > start_row || cj > ci) {
+                                if os == start_row {
+                                    overridden = true
+                                } else if os < end_row {
+                                    end_row = os
+                                }
+                            }
+                        }
+                    }
+                }
+                cj += 1
+            }
+            let active = lane_audible(s, lane_raw, any_solo)
+            let clip_inst = clip_voice(insts_raw.clone(), sample_id.clone())
+            if !overridden && active && clip_inst is .Some(inst_idx) {
+                let inst_raw = item(insts_raw.clone(), inst_idx)
+                let zidx = clip_zone_index(inst_raw, sample_id.clone())
+                if zidx is .Some(zone_idx) {
+                    let zone = item(jget(inst_raw, "zones"), zone_idx)
+                    let sample = jget(samples_raw.clone(), sample_id.clone())
+                    let ins = s.instruments.get_cloned(inst_idx) ?? s.instruments[0].clone()
+                    let frames = sample_frames(sample).to_f64()
+                    let rate = jf(sample, "rate", 48000.0)
+                    let buffer_seconds = if rate > 0.0 { frames / rate } else { 0.0 }
+                    let offset_f = std.f64.round(jf(clip, "offset", 0.0))
+                    let offset_rows = if offset_f < 0.0 { 0.0 } else { offset_f }
+                    let node = js(clip, "mode", "resample")
+                    let is_granular = node == "granular"
+                    let is_ps = node == "paulstretch"
+                    // Read position for a trimmed or granular clip: the time
+                    // from the offset row where the clip begins.
+                    let at: f64 = if offset_rows > 0.0 && buffer_seconds > 0.0 {
+                        let off_n = offset_rows.to_u64()
+                        let base = if start_row > off_n { start_row - off_n } else { 0 }
+                        let elapsed = darumaz.song.rows_seconds(s, base, off_n)
+                        clampf(elapsed / buffer_seconds, 0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                    let win = zone_window(zone, sample)
+                    if is_granular {
+                        let grain_ms = clampf(jf(clip, "grain", 60.0), 1.0, 2000.0)
+                        let width = clampf(grain_ms / 1000.0 / (if buffer_seconds > 0.0 { buffer_seconds } else { 1.0 }), 0.004, 0.5)
+                        let center = clampf(at, 0.0, 1.0)
+                        let start = clampf(center - width * 0.5, 0.0, 1.0 - width)
+                        if start < 0.0 {
+                            start = 0.0
+                        }
+                        win = Win { start, end: start + width, loop_on: true, loop_start: start, loop_end: start + width }
+                    } else if offset_rows > 0.0 {
+                        win = Win { start: at, end: 1.0, loop_on: false, loop_start: 0.0, loop_end: 1.0 }
+                    }
+                    let tune = clampf(jf(zone, "tune", 0.0), -2400.0, 2400.0)
+                    let pitch = clampf(jf(clip, "pitch", 0.0), -4800.0, 4800.0)
+                    let stretch = clampf(jf(clip, "stretch", 1.0), 0.125, 8.0)
+                    let ratio = std.f64.pow(2.0, tune / 1200.0) * std.f64.pow(2.0, pitch / 1200.0)
+                    if !is_ps {
+                        ratio = ratio * stretch
+                    }
+                    let start_frame = std.f64.round(darumaz.song.time_at_pos(s, row_start.clone(), start_row_f) * HOST_RATE).to_i64()
+                    let end_frame = std.f64.round(darumaz.song.time_at_pos(s, row_start.clone(), end_row.to_f64()) * HOST_RATE).to_i64()
+                    let off_frame = if end_frame > start_frame { end_frame } else { start_frame + 480 }
+                    let gate = next_gate + ci + 1
+                    let initial = clip_gain_at(clip, start_row.to_i64())
+                    w.begin_object()
+                    w.field_str("t", "on")
+                    w.field_u64("inst", inst_idx)
+                    w.field_u64("trk", tr)
+                    w.field_f64("hz", darumaz.tuning.hz_of(s.tuning, jf(zone, "root", 0.0)))
+                    w.field_f64("vel", initial)
+                    write_filter_field(mut w, "filt", ins.clone())
+                    w.field_u64("src", 1)
+                    w.field_object("sample", { w =>
+                        w.field_str("id", sample_id.clone())
+                        w.field_f64("ratio", ratio)
+                        w.field_f64("gain", zone_gain(zone))
+                        write_win_fields(mut w, win)
+                        if is_ps {
+                            let ps = jget(clip, "ps")
+                            let zps = jget(zone, "ps")
+                            if ps.is_object() {
+                                w.field("ps", ps.clone())
+                            } else if zps.is_object() {
+                                w.field("ps", zps.clone())
+                            }
+                            w.field_str("psKey", "clip:${ci}")
+                        }
+                    })
+                    w.field_f64("sampleRoot", jf(zone, "root", 0.0))
+                    w.field_f64("sampleTune", tune)
+                    w.field_u64("gate", gate)
+                    w.field_i64("at", start_frame)
+                    w.end_object()
+                    w.begin_object()
+                    w.field_str("t", "off")
+                    w.field_u64("inst", inst_idx)
+                    w.field_u64("trk", tr)
+                    w.field_u64("gate", gate)
+                    w.field_i64("at", off_frame)
+                    w.end_object()
+                    // The fade envelope: one volume update each row it moves.
+                    let prev = initial
+                    let r = start_row + 1
+                    while r < end_row {
+                        let level = clip_gain_at(clip, r.to_i64())
+                        if std.f64.abs(level - prev) > 0.002 {
+                            let frame = std.f64.round(darumaz.song.time_at_pos(s, row_start.clone(), r.to_f64()) * HOST_RATE).to_i64()
+                            w.begin_object()
+                            w.field_str("t", "vol")
+                            w.field_u64("inst", inst_idx)
+                            w.field_u64("trk", tr)
+                            w.field_f64("v", level)
+                            w.field_i64("at", frame)
+                            w.end_object()
+                            prev = level
+                        }
+                        r += 1
+                    }
+                }
+            }
+        }
+        ci += 1
+    }
+}
+
+priv fn write_note_events(mut w: std.json.Writer, s: darumaz.song.Song) {
+    let evs = darumaz.render.events(s.clone())
+    let raw_root = raw_root_of(s)
+    let insts_raw = jget(raw_root, "instruments")
+    let samples_raw = jget(raw_root, "samples")
+    let gate_id: u64 = 100000
+    let i: u64 = 0
+    while i < evs.len() {
+        let ev = evs.get_cloned(i) ?? evs[0].clone()
+        gate_id += 1
+        let inst_raw = item(insts_raw.clone(), ev.inst)
+        let ins = s.instruments.get_cloned(ev.inst) ?? s.instruments[0].clone()
+        let is_sample = source_is_sample(inst_raw)
+        let vel127 = std.f64.round(clampf(ev.vel, 0.0, 1.0) * 127.0)
+        let zone_idx_opt: Option<u64> = .None
+        if is_sample {
+            zone_idx_opt = pick_zone(inst_raw, ev.degree, vel127)
+        }
+        let start_frame = std.f64.round(ev.start * HOST_RATE).to_i64()
+        let gate_s = if ev.gate > 0.001 { ev.gate } else { 0.05 }
+        let off_frame = start_frame + std.f64.round(gate_s * HOST_RATE).to_i64()
+        let hz = darumaz.tuning.hz_of(s.tuning, ev.degree)
+        let has_zone = zone_idx_opt is .Some(_)
+        let zone_idx: u64 = 0
+        if zone_idx_opt is .Some(z) {
+            zone_idx = z
+        }
+        w.begin_object()
+        w.field_str("t", "on")
+        w.field_u64("inst", ev.inst)
+        w.field_u64("trk", ev.track)
+        w.field_f64("hz", hz)
+        w.field_f64("vel", ev.vel)
+        write_filter_field(mut w, "filt", ins.clone())
+        if is_sample {
+            w.field_u64("src", 1)
+        } else {
+            w.field_u64("src", 0)
+        }
+        if has_zone {
+            let zone = item(jget(inst_raw, "zones"), zone_idx)
+            let root_hz = darumaz.tuning.hz_of(s.tuning, jf(zone, "root", 0.0))
+            let tune = clampf(jf(zone, "tune", 0.0), -2400.0, 2400.0)
+            let ratio = (hz / root_hz) * std.f64.pow(2.0, tune / 1200.0)
+            write_zone_sample_field(mut w, samples_raw.clone(), inst_raw.clone(), zone_idx, ratio)
+            w.field_f64("sampleRoot", jf(zone, "root", 0.0))
+            w.field_f64("sampleTune", tune)
+        } else {
+            w.field_null("sample")
+        }
+        w.field_u64("gate", gate_id)
+        w.field_i64("at", start_frame)
+        w.end_object()
+        w.begin_object()
+        w.field_str("t", "off")
+        w.field_u64("inst", ev.inst)
+        w.field_u64("trk", ev.track)
+        w.field_u64("gate", gate_id)
+        w.field_i64("at", off_frame)
+        w.end_object()
+        i += 1
+    }
+}
+
+/// Build the full host script for one song. `seconds` is the render length; a
+/// value of zero or less renders the song plus two seconds of release tail.
+pub fn build_script(s: darumaz.song.Song, seconds: f64) -> Option<str> {
+    build_script_opts(s, seconds, false)
+}
+
+/// Like `build_script`, with `stems` true to leave out the audio lanes and
+/// their clips, as a single-track stem bounce does.
+pub fn build_script_opts(s: darumaz.song.Song, seconds: f64, stems: bool) -> Option<str> {
+    let raw_root = raw_root_of(s)
+    let dur = if seconds > 0.25 { seconds } else { darumaz.song.order_seconds(s) + 2.0 }
+    let row_start = darumaz.song.row_times(s)
+    let any_solo = false
+    let ti: u64 = 0
+    while ti < s.tracks.len() {
+        if s.tracks[ti].solo {
+            any_solo = true
+        }
+        ti += 1
+    }
+    let w = std.json.Writer.new()
+    w.begin_array()
+    // Transport, master and tuning.
+    w.begin_object()
+    w.field_str("t", "master")
+    w.field_f64("v", s.master)
+    w.end_object()
+    w.begin_object()
+    w.field_str("t", "tempo")
+    w.field_f64("bpm", darumaz.song.tempo_at_row(s.clone(), 0.0))
+    w.end_object()
+    let tl: u64 = 0
+    while tl < s.tempo_lane.len() {
+        let pt = s.tempo_lane.get_cloned(tl) ?? darumaz.song.TempoPoint { row: 0.0, bpm: 120.0 }
+        if pt.row > 0.0 {
+            let at = std.f64.round(darumaz.song.time_at_pos(s, row_start.clone(), pt.row) * HOST_RATE).to_i64()
+            w.begin_object()
+            w.field_str("t", "tempo")
+            w.field_f64("bpm", pt.bpm)
+            w.field_i64("at", at)
+            w.end_object()
+        }
+        tl += 1
+    }
+    write_tuning(mut w, s.clone())
+    write_samples(mut w, raw_root.clone())
+    // Returns.
+    let ri: u64 = 0
+    while ri < s.returns.len() {
+        let bus = s.returns.get_cloned(ri) ?? s.returns[0].clone()
+        w.begin_object()
+        w.field_str("t", "ret")
+        w.field_u64("ret", ri)
+        w.field_f64("gain", bus.gain)
+        w.field_f64("pan", bus.pan)
+        write_return_stage_field(mut w, "filt", bus.clone())
+        w.end_object()
+        ri += 1
+    }
+    // Instrument slots: plugin assignment, voice model, vector shape, amp,
+    // modulation matrix.
+    let ii: u64 = 0
+    while ii < s.instruments.len() && ii < MAX_HOST_INST {
+        let ins = s.instruments.get_cloned(ii) ?? s.instruments[0].clone()
+        let iraw = raw_inst(s, ii)
+        let plugin = js(iraw, "plugin", "")
+        w.begin_object()
+        w.field_str("t", "mix")
+        w.field_u64("inst", ii)
+        w.field_f64("gain", ins.gain)
+        w.field_f64("pan", ins.pan)
+        w.end_object()
+        if !plugin.is_empty() {
+            w.begin_object()
+            w.field_str("t", "assign")
+            w.field_u64("inst", ii)
+            w.field_str("plugin", plugin)
+            let state = js(iraw, "pluginState", "")
+            if !state.is_empty() {
+                w.field_str("state", state)
+            }
+            w.field_f64("gain", ins.gain)
+            w.field_f64("pan", ins.pan)
+            w.end_object()
+        } else {
+            w.begin_object()
+            w.field_str("t", "chain")
+            w.field_u64("inst", ii)
+            write_filter_field(mut w, "filt", ins.clone())
+            write_model(mut w, iraw.clone(), ins.clone())
+            let vec_raw = jget(iraw, "vector")
+            if vec_raw.is_object() {
+                w.field("vector", vec_raw.clone())
+            } else {
+                w.field_null("vector")
+            }
+            w.field_object("amp", { w =>
+                w.field_f64("a", ins.attack)
+                w.field_f64("d", ins.decay)
+                w.field_f64("s", ins.sustain)
+                w.field_f64("r", ins.release)
+                w.field_f64("cutoff", ins.cutoff)
+                w.field_f64("res", ins.res)
+            })
+            let lfo = jget(iraw, "smpLfo")
+            if lfo.is_object() {
+                w.field("smplfo", lfo.clone())
+            } else {
+                w.field_null("smplfo")
+            }
+            w.end_object()
+        }
+        let mm = jget(iraw, "mod")
+        if mm.is_object() {
+            let srcs = jget(mm, "sources")
+            let rts = jget(mm, "routes")
+            if srcs.is_array() || rts.is_array() {
+                w.begin_object()
+                w.field_str("t", "mod")
+                w.field_u64("inst", ii)
+                if srcs.is_array() {
+                    w.field("sources", srcs.clone())
+                } else {
+                    w.field_null("sources")
+                }
+                if rts.is_array() {
+                    w.field("routes", rts.clone())
+                } else {
+                    w.field_null("routes")
+                }
+                w.end_object()
+            }
+        }
+        ii += 1
+    }
+    // Song tracks: mute/solo gate, fader, polyphony, sends, VCA.
+    let ti2: u64 = 0
+    while ti2 < s.tracks.len() {
+        let t = s.tracks.get_cloned(ti2) ?? s.tracks[0].clone()
+        let raw_t = item(jget(raw_root, "tracks"), ti2)
+        w.begin_object()
+        w.field_str("t", "trk")
+        w.field_u64("tr", ti2)
+        w.field_bool("on", track_active(s, ti2, any_solo))
+        w.end_object()
+        w.begin_object()
+        w.field_str("t", "trkmix")
+        w.field_u64("trk", ti2)
+        w.field_f64("gain", t.gain)
+        w.end_object()
+        w.begin_object()
+        w.field_str("t", "trackvoices")
+        w.field_u64("tr", ti2)
+        w.field_u64("voices", t.voices)
+        w.end_object()
+        let si: u64 = 0
+        while si < 4 {
+            w.begin_object()
+            w.field_str("t", "snd")
+            w.field_u64("tr", ti2)
+            w.field_u64("ret", si)
+            w.field_f64("level", t.sends.get_cloned(si) ?? 0.0)
+            w.end_object()
+            si += 1
+        }
+        w.begin_object()
+        w.field_str("t", "vca")
+        w.field_u64("tr", ti2)
+        let vc = jget(raw_t, "vca")
+        if vc.as_u64() is .Some(v) {
+            w.field_u64("vca", v)
+        } else {
+            w.field_null("vca")
+        }
+        w.end_object()
+        ti2 += 1
+    }
+    // Audio lanes 18 and 19, then the voice channels' VCA gains. A stem keeps
+    // audio lanes out, matching the Tauri stem bounce.
+    let lanes = jget(raw_root, "audioTracks")
+    if !stems && lanes is std.json.Value.List { items } {
+        let n = if items.len() < MAX_AUDIO_TRACKS { items.len() } else { MAX_AUDIO_TRACKS }
+        let ai: u64 = 0
+        while ai < n {
+            let lane = items.get(ai).clone()
+            w.begin_object()
+            w.field_str("t", "trk")
+            w.field_u64("tr", AUDIO_TRACK_BASE + ai)
+            w.field_bool("on", lane_audible(s, lane.clone(), any_solo))
+            w.end_object()
+            w.begin_object()
+            w.field_str("t", "trkmix")
+            w.field_u64("trk", AUDIO_TRACK_BASE + ai)
+            w.field_f64("gain", jf(lane, "gain", 0.9))
+            w.end_object()
+            ai += 1
+        }
+    }
+    let vcas = jget(raw_root, "vcas")
+    if vcas is std.json.Value.List { items } {
+        let vi: u64 = 0
+        while vi < items.len() {
+            w.begin_object()
+            w.field_str("t", "vcag")
+            w.field_u64("vca", vi)
+            w.field_f64("gain", jf(items.get(vi).clone(), "gain", 1.0))
+            w.end_object()
+            vi += 1
+        }
+    }
+    // Timeline clips and tracker notes.
+    let clip_gate_base: u64 = 50000
+    if !stems {
+        write_clips(mut w, s.clone(), any_solo, clip_gate_base)
+    }
+    write_note_events(mut w, s.clone())
+    w.end_array()
+    .Some(w.finish())
+}
+
+/// The render length a call will use: the given seconds, or the song's length
+/// plus a two-second release tail.
+pub fn duration(s: darumaz.song.Song, seconds: f64) -> f64 {
+    if seconds > 0.25 {
+        seconds
+    } else {
+        darumaz.song.order_seconds(s) + 2.0
+    }
+}
+
+/// Find the `edo-host` binary: bundled next to Darumaz, inside the installed
+/// Daruma app, or in a Daruma source tree.
+priv fn host_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn find_host() -> Option<str> needs { std.sys.Fs } {
+    if host_exists("/Applications/Darumaz.app/Contents/MacOS/edo-host") {
+        return .Some("/Applications/Darumaz.app/Contents/MacOS/edo-host")
+    }
+    if host_exists("/Applications/Daruma.app/Contents/MacOS/edo-host") {
+        return .Some("/Applications/Daruma.app/Contents/MacOS/edo-host")
+    }
+    if host_exists("native/target/release/edo-host") {
+        return .Some("native/target/release/edo-host")
+    }
+    if host_exists("../native/target/release/edo-host") {
+        return .Some("../native/target/release/edo-host")
+    }
+    if host_exists("./edo-host") {
+        return .Some("./edo-host")
+    }
+    .None
+}
+
+/// Render a song with `edo-host`. Returns false when the host is missing, the
+/// script cannot be built, or the host reports an error.
+pub fn render(s: darumaz.song.Song, seconds: f64, wav_path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    render_opts(s, seconds, wav_path, false)
+}
+
+/// Like `render`, with `stems` true for a single-track stem bounce (no audio
+/// lanes or timeline clips).
+pub fn render_opts(s: darumaz.song.Song, seconds: f64, wav_path: str, stems: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let host = find_host()
+    if host is .None {
+        return false
+    }
+    let host_path = host ?? "edo-host"
+    let dur = duration(s, seconds)
+    let script = build_script_opts(s.clone(), dur, stems)
+    if script is .None {
+        return false
+    }
+    let text = script ?? "[]"
+    let ms = std.f64.round(dur * 1000.0).to_u64()
+    let script_path = "/tmp/darumaz-host-${ms}-${s.instruments.len()}-${s.tracks.len()}.json"
+    std.sys.write_text(script_path.clone(), text) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let cmd = std.sys.command(host_path.clone())
+    cmd.args.push("--render")
+    cmd.args.push(wav_path.clone())
+    cmd.args.push(darumaz.tuning.fixed(dur, 3))
+    cmd.args.push("--script")
+    cmd.args.push(script_path.clone())
+    let ran = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return false,
+        std.sys.Nonzero { .. } => return false,
+    }
+    let _ = ran
+    std.sys.Fs.remove(script_path.clone()) catch {
+        std.sys.IoError { .. } => (),
+    }
+    true
+}
+
+priv fn raw_count(v: std.json.Value) -> u64 {
+    if v is std.json.Value.List { items } {
+        items.len()
+    } else if v is std.json.Value.Object { keys, values } {
+        keys.len()
+    } else {
+        0
+    }
+}
+
+/// One line that lists the full-engine features a project holds: samples,
+/// zones, plugins, vectors, sample voices, audio clips, lanes and video.
+pub fn summary(s: darumaz.song.Song) -> str {
+    let raw = raw_root_of(s)
+    let samples = raw_count(jget(raw, "samples"))
+    let clips = raw_count(jget(raw, "clips"))
+    let lanes = raw_count(jget(raw, "audioTracks"))
+    let insts = jget(raw, "instruments")
+    let zones: u64 = 0
+    let plugins: u64 = 0
+    let vectors: u64 = 0
+    let sample_voices: u64 = 0
+    let models: u64 = 0
+    if insts is std.json.Value.List { items } {
+        let i: u64 = 0
+        while i < items.len() {
+            let ins = items.get(i).clone()
+            zones += raw_count(jget(ins, "zones"))
+            if !js(ins, "plugin", "").is_empty() {
+                plugins += 1
+            }
+            if jget(ins, "vector").is_object() {
+                vectors += 1
+            }
+            if source_is_sample(ins) {
+                sample_voices += 1
+            }
+            if jget(ins, "model").is_object() {
+                models += 1
+            }
+            i += 1
+        }
+    }
+    let video = ""
+    let vv = jget(raw, "video")
+    if vv.is_object() {
+        video = js(vv, "name", js(vv, "file", "video"))
+    }
+    let out = "extras:"
+    if samples > 0 { out.push(" samples $samples") }
+    if zones > 0 { out.push(" zones $zones") }
+    if plugins > 0 { out.push(" plugins $plugins") }
+    if vectors > 0 { out.push(" vectors $vectors") }
+    if sample_voices > 0 { out.push(" sample voices $sample_voices") }
+    if models > 0 { out.push(" Plaits models $models") }
+    if clips > 0 { out.push(" clips $clips") }
+    if lanes > 0 { out.push(" audio lanes $lanes") }
+    if !video.is_empty() { out.push(" video '$video'") }
+    if out == "extras:" {
+        out.push(" none")
+    }
+    out
+}
+
+const HOST_TEST_DRMI: str = r#"{
+  "title": "Full", "bpm": 120, "speed": 6, "masterGain": 0.9, "swing": 0,
+  "tuning": {"name":"12-EDO","type":"edo","divisions":12,"periodCents":1200,"rootHz":16.351597831287414,"steps":null},
+  "tracks": [{"name":"A","voices":4,"gain":0.9,"pan":0.5,"mute":false,"solo":false,"sends":[0,0,0,0]}],
+  "instruments": [
+    {"name":"Sampler","wave":"sine","source":"sample","attack":0.01,"decay":0.1,"sustain":0.6,"release":0.1,"gain":0.8,"pan":0.5,"cutoff":16000,"res":0,"fmRatio":2,"fmIndex":0.5,
+     "model":{"engine":13,"harmonics":0,"timbre":0,"morph":0},"vector":{"shape":2,"params":[0.2,0.4]},
+     "zones":[{"sampleId":"s1","lo":0,"hi":127,"root":48,"mute":false,"gain":-3,"tune":5,"velLo":0,"velHi":127,"start":0,"end":0,"loop":{"on":true,"start":0,"end":0}}]},
+    {"name":"Plugin","wave":"saw","plugin":"au:61756d75:6d73796e:6170706c","pluginState":"AQID","gain":0.7,"pan":0.4,"cutoff":16000,"res":0,"fmRatio":2,"fmIndex":0.5,
+     "model":{"engine":8,"harmonics":0.5,"timbre":0,"morph":0.66},"vector":{"shape":3,"params":[0.1,0.2]},"extra":"keep"}
+  ],
+  "patterns": [{"name":"P","lines":4,"rows":[
+    [{"note":48,"inst":0,"vol":64},{"note":48,"inst":1,"vol":64}],
+    [{},{}],[{},{}],[{},{}]
+  ]}],
+  "order": [0],
+  "samples": {"s1":{"name":"blip","rate":8000,"channels":1,"data":"AAAAQADA"}},
+  "clips": [{"sampleId":"s1","row":0,"rows":2,"gain":0.9,"track":0,"offset":0,"fadeIn":1,"fadeOut":1}],
+  "audioTracks": [
+    {"name":"Audio 1","gain":0.8,"mute":false,"punch":false,"punchIn":0,"punchOut":64},
+    {"name":"Audio 2","gain":0.8,"mute":true,"punch":false,"punchIn":0,"punchOut":64}
+  ],
+  "video": {"name":"ref.mp4","path":"/tmp/ref.mp4"},
+  "vcas": [{"name":"VCA 1","gain":0.9}],
+  "loopSong": true
+}"#
+
+test "pcm16 bank samples convert to host f32 base64" {
+    let got = encode_pcm16_to_f32("AAAAQADA") ?? ""
+    assert got == "AAAAAAAAAD8AAAC/"
+}
+
+test "full project round trip keeps extras" {
+    let s = darumaz.song.from_drmi(HOST_TEST_DRMI)?
+    let text = darumaz.song.to_drmi(s)?
+    assert text.contains("\"samples\"")
+    assert text.contains("\"clips\"")
+    assert text.contains("\"audioTracks\"")
+    assert text.contains("\"video\"")
+    assert text.contains("\"plugin\":\"au:")
+    assert text.contains("\"pluginState\":\"AQID\"")
+    assert text.contains("\"vector\"")
+    assert text.contains("\"zones\"")
+    assert text.contains("\"extra\":\"keep\"")
+    assert text.contains("\"loopSong\":true")
+    let back = darumaz.song.from_drmi(text)?
+    let line = summary(back)
+    assert line.contains("samples 1")
+    assert line.contains("zones 1")
+    assert line.contains("plugins 1")
+    assert line.contains("vectors 2")
+    assert line.contains("sample voices 1")
+    assert line.contains("clips 1")
+    assert line.contains("audio lanes 2")
+    assert line.contains("video 'ref.mp4'")
+}
+
+test "host script carries samples, clips, vector, Plaits and plugin messages" {
+    let s = darumaz.song.from_drmi(HOST_TEST_DRMI)?
+    let script = build_script(s.clone(), 1.0) ?? "[]"
+    let root = std.json.Value.parse(script)?
+    assert root.is_array()
+    let n = if root is std.json.Value.List { items } { items.len() } else { 0 }
+    assert n > 8
+    let has_smp = false
+    let has_assign = false
+    let has_chain_vector = false
+    let has_chain_model = false
+    let has_note_sample = false
+    let has_clip_sample = false
+    let has_video = false
+    let has_plugin_state = false
+    let i: u64 = 0
+    while i < n {
+        let m = item(root.clone(), i)
+        assert m.is_object()
+        let t = js(m, "t", "")
+        if t == "smp" {
+            has_smp = js(m, "id", "") == "s1"
+        } else if t == "assign" {
+            has_assign = js(m, "plugin", "") == "au:61756d75:6d73796e:6170706c"
+            if js(m, "state", "") == "AQID" {
+                has_plugin_state = true
+            }
+        } else if t == "chain" {
+            if jget(m, "vector").is_object() {
+                has_chain_vector = true
+            }
+            if jget(m, "model").is_object() {
+                has_chain_model = true
+            }
+        } else if t == "on" {
+            let tr = ju(m, "trk", 0)
+            let sample = jget(m, "sample")
+            if ju(m, "src", 0) == 1 && sample.is_object() && js(sample, "id", "") == "s1" {
+                if tr == 18 {
+                    has_clip_sample = true
+                } else if tr == 0 {
+                    has_note_sample = true
+                }
+            }
+            if jget(sample, "loop").as_bool() is .Some(lp) {
+                if tr == 0 {
+                    assert lp == true
+                }
+            }
+        }
+        i += 1
+    }
+    assert has_smp
+    assert has_assign
+    assert has_chain_vector
+    assert has_chain_model
+    assert has_note_sample
+    assert has_clip_sample
+    assert !has_video
+    assert has_plugin_state
+}
+
+test "a plain demo song builds a host script too" {
+    let s = darumaz.song.demo(12)
+    let script = build_script(s, 0.5)
+    if script is .Some(text) {
+        let parsed = std.json.Value.parse(text)?
+        assert parsed.is_array()
+    } else {
+        assert false
+    }
+}
+
+test "missing sample in a zone becomes a null sample, not a crash" {
+    let bad = std.text.replace(HOST_TEST_DRMI, "\"sampleId\":\"s1\"", "\"sampleId\":\"gone\"")
+    let s = darumaz.song.from_drmi(bad)?
+    let script = build_script(s, 1.0) ?? "[]"
+    let root = std.json.Value.parse(script)?
+    let n = if root is std.json.Value.List { items } { items.len() } else { 0 }
+    let null_sample_ons = false
+    let i: u64 = 0
+    while i < n {
+        let m = item(root.clone(), i)
+        if js(m, "t", "") == "on" && ju(m, "src", 0) == 1 && ju(m, "trk", 0) == 0 {
+            if jget(m, "sample").is_null() {
+                null_sample_ons = true
+            }
+        }
+        i += 1
+    }
+    assert null_sample_ons
+}
+
+test "stem scripts leave out audio lanes and timeline clips" {
+    let s = darumaz.song.from_drmi(HOST_TEST_DRMI)?
+    let script = build_script_opts(s, 1.0, true) ?? "[]"
+    let root = std.json.Value.parse(script)?
+    let n = if root is std.json.Value.List { items } { items.len() } else { 0 }
+    let lane_events = false
+    let i: u64 = 0
+    while i < n {
+        let m = item(root.clone(), i)
+        let t = js(m, "t", "")
+        if t == "on" && ju(m, "trk", 0) == 18 {
+            lane_events = true
+        }
+        i += 1
+    }
+    assert !lane_events
+}

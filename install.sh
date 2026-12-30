@@ -50,6 +50,19 @@ printf 'Building Darumaz %s (native Blood window + CLI)\n' "$VERSION"
 (cd "$ROOT/blood" && blood build darumaz.main -o "$STAGE/darumaz-cli") >/dev/null
 cp "$ICON_SRC" "$B/Contents/Resources/Darumaz.icns"
 
+# Bundle edo-host when it is available so Render WAV and Play use the full
+# engine (Plaits voices, vector shapes, samples, clips and hosted plugins).
+HOST_SRC=""
+for cand in "$ROOT/assets/edo-host-macos-$(uname -m)" "$ROOT/edo-host" "/Applications/Daruma.app/Contents/MacOS/edo-host" "/usr/local/bin/edo-host"; do
+  if [ -f "$cand" ]; then HOST_SRC="$cand"; break; fi
+done
+if [ -n "$HOST_SRC" ]; then
+  cp "$HOST_SRC" "$B/Contents/MacOS/edo-host"
+  chmod 755 "$B/Contents/MacOS/edo-host"
+else
+  printf 'install.sh: edo-host not found; full-engine renders will fall back to the reduced Blood renderer\n'
+fi
+
 cat > "$B/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
