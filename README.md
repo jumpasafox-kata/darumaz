@@ -19,8 +19,8 @@ main Daruma app (TypeScript, Tauri and a Rust audio host):
 - **Chordomat**: 17 chord shapes, spelling, inversions, open spread and
   readouts; the window writes chords at quarter-note length and the CLI takes
   `--length` for other lengths.
-- **Snail Keys**: the three-lap key set for the current tuning, with dark keys,
-  period markers and origin stepping.
+- **Snail Keys**: the curved spiral for the current tuning, with dark keys,
+  hover readouts, clickable keys and origin stepping.
 - **Tracker**: pattern stepping, new and duplicated patterns, rows -/+4, order
   slot chips with add and drop, BPM and speed, track mute and solo, a row grid
   with cell selection, note stepping, clear, and quick effect-command presets
@@ -33,15 +33,26 @@ main Daruma app (TypeScript, Tauri and a Rust audio host):
   app's synth (oscillator, lowpass voice filter, `filtermangler` insert stages,
   ADSR, track gain and pan, mono sends to four return buses, master gain).
 
-The window is 1120 × 780 and has four tabs:
+The window is 1120 × 780 and has four tabs. Its side panels collapse:
+Chordomat's Chord shapes and Tuning's Tuning library fold to slim strips at the
+left (one shared left-panel state), and Tracker's Inspector and Snail Keys' Key
+info fold to slim strips at the right (one shared right-panel state). Each panel
+has a Hide button and each strip has a button that restores the panel. The fold
+state is kept for the session.
 
 - **Tracker**: pattern grid and cell editor.
 - **Chordomat**: shape picker, root, inversion, open voicing, note spelling and
   mood readout, and a button that writes the voiced chord into the selected
   cell at a quarter-note length.
-- **Snail Keys**: three laps of keys in spiral order, drawn as a grid. Red keys
-  are the dark keys; `*` marks a new period. Click a key to set the Chordomat
-  root, or use the origin buttons.
+- **Snail Keys**: the actual curved Archimedean spiral, drawn on a canvas with
+  one piano-like key per degree of the current tuning. It shows up to three laps
+  (an octave per lap), capped at 96 keys, so tunings with 32 or more keys per
+  octave stop earlier. Dark keys are red-tinted, the root is bright red and
+  amber dots mark each lap start. Hovering a key outlines it and reads its note,
+  degree, cents and frequency; clicking a key sets the Chordomat root. Origin
+  buttons move the window along the spiral, and Previous key / Next key step the
+  root for keyboard and screen-reader use. The Key info side panel can collapse
+  to a slim Info strip.
 - **Tuning**: a 127-tuning library (22 EDO presets, 7 historic systems, 8
   maqamat, all 90 Sevish scales grouped by the pack's four categories), a
   keyboard map selector, all 21 notations, and a note-name and cents grid for
@@ -57,7 +68,9 @@ On macOS, Play starts `afplay` in the background and Stop ends it.
 
 Darumaz is a smaller second implementation, not a full copy of Daruma:
 
-- Snail Keys is a flat grid in spiral key order, not the curved spiral.
+- Snail Keys draws its spiral on a canvas: the Key info side panel carries the
+  note names, cents and frequency, and lap starts are amber dots without lap
+  numbers.
 - Open, Save, render and playback use fixed paths in the home folder; there are
   no file dialogs.
 - Effect commands are read, saved and edited as data, but the Blood renderer

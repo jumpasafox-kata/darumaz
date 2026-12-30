@@ -31,6 +31,9 @@ pub enum Msg {
     ToggleOpen,
     WriteChord,
     KeyPick { degree: i64 },
+    SpiralHover { degree: i64 },
+    ToggleLeftPanel,
+    ToggleRightPanel,
     OriginStep { dir: i64 },
     EdoStep { dir: i64 },
     EdoPick { n: u64 },
@@ -65,6 +68,9 @@ pub struct App {
     notation: u64 = 0
     kbm_choice: u64 = 0
     fx_preset: u64 = 0
+    left_open: bool = true
+    right_open: bool = true
+    hover_key: i64 = -1
 }
 
 // ---- colours (warm dark panel with the red Darumaz accent) -----------------
@@ -75,8 +81,10 @@ fn c_line() -> ui.Color { ui.Color.from_rgb(0x3a282du32, 1.0) }
 fn c_ink() -> ui.Color { ui.Color.from_rgb(0xf7eee9u32, 1.0) }
 fn c_muted() -> ui.Color { ui.Color.from_rgb(0xb8a5a9u32, 1.0) }
 fn c_accent() -> ui.Color { ui.Color.from_rgb(0xe5484du32, 1.0) }
+fn c_accent2() -> ui.Color { ui.Color.from_rgb(0xe9a05fu32, 1.0) }
 fn c_red_dark() -> ui.Color { ui.Color.from_rgb(0x4a1c21u32, 1.0) }
 fn c_key() -> ui.Color { ui.Color.from_rgb(0x281c20u32, 1.0) }
+fn c_white_key() -> ui.Color { ui.Color.from_rgb(0xe7e3dbu32, 1.0) }
 
 // ---- pure helpers ----------------------------------------------------------
 
@@ -252,6 +260,9 @@ fn new_app() -> App needs { std.sys.Env } {
         notation: 0,
         kbm_choice: 0,
         fx_preset: 0,
+        left_open: true,
+        right_open: true,
+        hover_key: -1,
     }
 }
 
@@ -314,6 +325,178 @@ fn playback_running(path: str) -> bool needs { std.sys.Process } {
     cmd.args.push("-f")
     cmd.args.push("/usr/bin/afplay ${path}")
     process_ok(cmd)
+}
+
+// ---- spiral and side panels ------------------------------------------------
+
+/// One key drawn as a bar along the radius: its long side runs across the
+/// spiral like a piano key, and a dark key is shorter and sits further out.
+fn spiral_bar(mut c: ui.canvas.Ctx, k: darumaz.chords.SpiralKey, ink: ui.Color, grow: f32) {
+    let thick = if k.black { darumaz.chords.SPIRAL_BLACK_THICK } else { darumaz.chords.SPIRAL_KEY_THICK }
+    let shift = if k.black { 1.5 + thick * 0.5 } else { 0.0 }
+    let ca = std.f32.cos(k.angle)
+    let sa = std.f32.sin(k.angle)
+    let cx = k.x + ca * shift
+    let cy = k.y + sa * shift
+    let half_len = thick * 0.5 + grow * 0.5
+    let a = ui.canvas.Pt.new(cx - ca * half_len, cy - sa * half_len)
+    let b = ui.canvas.Pt.new(cx + ca * half_len, cy + sa * half_len)
+    let width = k.half * 2.0 + grow
+    if width > 0.1 && half_len > 0.1 {
+        c.line(a, b, ui.canvas.StrokeStyle { width: width, ink: ink })
+    }
+}
+
+/// Paint the Archimedean spiral: a thin guide, a hub ring, one bar per key,
+/// an amber dot at the inner tip of each lap's first key, the hovered key with
+/// an accent outline, and the root on top.
+fn paint_spiral(mut c: ui.canvas.Ctx, keys: Vec<darumaz.chords.SpiralKey>, root: i64, hover: i64) {
+    let tau: f32 = 6.283185307179586
+    let center = ui.canvas.Pt.new(darumaz.chords.SPIRAL_CENTER, darumaz.chords.SPIRAL_CENTER)
+    let guide = ui.canvas.StrokeStyle { width: 1.2, ink: c_line() }
+    // The guide follows the key centres, so it stops where the capped three-lap
+    // window stops instead of running on with no keys.
+    let k0 = keys.get_cloned(0) ?? keys[0]
+    let prev = ui.canvas.Pt.new(k0.x, k0.y)
+    let s: u64 = 1
+    while s < keys.len() {
+        let k = keys.get_cloned(s) ?? keys[0]
+        let p = ui.canvas.Pt.new(k.x, k.y)
+        c.line(prev, p, guide)
+        prev = p
+        s += 1
+    }
+    c.arc(center, 20.0, 0.0, tau, guide)
+    let i: u64 = 0
+    while i < keys.len() {
+        let k = keys.get_cloned(i) ?? keys[0]
+        let fill = if k.black { c_red_dark() } else { c_white_key() }
+        spiral_bar(mut c, k, fill, 0.0)
+        if k.turn {
+            // Blood's canvas has no text, so the lap start is an amber dot at
+            // the inner tip of the key instead of the reference's dot and number.
+            let r = std.f32.sqrt((k.x - darumaz.chords.SPIRAL_CENTER) * (k.x - darumaz.chords.SPIRAL_CENTER) + (k.y - darumaz.chords.SPIRAL_CENTER) * (k.y - darumaz.chords.SPIRAL_CENTER))
+            let inner = r - darumaz.chords.SPIRAL_KEY_THICK * 0.5 - 8.0
+            let dot = ui.canvas.Pt.new(darumaz.chords.SPIRAL_CENTER + std.f32.cos(k.angle) * inner, darumaz.chords.SPIRAL_CENTER + std.f32.sin(k.angle) * inner)
+            c.arc(dot, 1.8, 0.0, tau, ui.canvas.StrokeStyle { width: 3.6, ink: c_accent2() })
+        }
+        i += 1
+    }
+    if hover >= 0 && hover != root {
+        let j: u64 = 0
+        while j < keys.len() {
+            let k = keys.get_cloned(j) ?? keys[0]
+            if k.degree == hover {
+                spiral_bar(mut c, k, c_accent(), 4.0)
+                let base = if k.black { c_red_dark() } else { c_white_key() }
+                let lit = ui.Color.over_srgb(base, c_ink(), 0.35)
+                spiral_bar(mut c, k, lit, 0.0)
+            }
+            j += 1
+        }
+    }
+    let r: u64 = 0
+    while r < keys.len() {
+        let k = keys.get_cloned(r) ?? keys[0]
+        if k.degree == root {
+            spiral_bar(mut c, k, c_ink(), 4.0)
+            spiral_bar(mut c, k, c_accent(), 0.0)
+        }
+        r += 1
+    }
+}
+
+fn draw_left_strip(mut v: ui.View<Msg>, label: str) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border: .Some(c_line())
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(6.0)
+    })
+    let label_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(c_muted()) })
+    v.col("left_strip", ui.Box { w: .Fixed { pt: 104.0 }, h: .Fill, gap: 6.0, style: panel_st }, |mut v| {
+        ui.kit.button(mut v, "restore_left", label, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ToggleLeftPanel)
+        v.label_styled("Collapsed", label_st)
+    })
+}
+
+fn draw_right_strip(mut v: ui.View<Msg>, label: str) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border: .Some(c_line())
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(6.0)
+    })
+    let label_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(c_muted()) })
+    v.col("right_strip", ui.Box { w: .Fixed { pt: 104.0 }, h: .Fill, gap: 6.0, style: panel_st }, |mut v| {
+        ui.kit.button(mut v, "restore_right", label, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .ToggleRightPanel)
+        v.label_styled("Collapsed", label_st)
+    })
+}
+
+/// The Tracker's right side panel: the selected cell, the chord it would
+/// write, the Snail origin and the current pattern and tuning.
+fn draw_inspector(s: App, mut v: ui.View<Msg>) {
+    let tune = s.song.tuning.clone()
+    let notation = notation_id(s.notation)
+    let cell = cell_at(s.song, s.pattern, s.row, s.track)
+    let cell_lbl = cell_label_with(tune.clone(), cell, notation.clone())
+    let root_name = degree_label(tune.clone(), s.root, notation.clone())
+    let origin_name = degree_label(tune.clone(), s.origin, notation.clone())
+    let shapes = darumaz.chords.shapes()
+    if shapes.len() == 0 {
+        return
+    }
+    let si = if s.shape < shapes.len() { s.shape } else { 0 }
+    let shape = shapes.get_cloned(si) ?? shapes[0].clone()
+    let degs = darumaz.chords.voiced_degrees(tune.clone(), s.root, shape.clone(), s.inversion, s.open)
+    let voiced_text = ""
+    let vi: u64 = 0
+    while vi < degs.len() {
+        if vi > 0 {
+            voiced_text.push("  ")
+        }
+        voiced_text.push(degree_label(tune.clone(), degs.get_cloned(vi) ?? 0, notation.clone()))
+        vi += 1
+    }
+    let pat_line = if s.pattern < s.song.patterns.len() {
+        let p = s.song.patterns.get_cloned(s.pattern) ?? s.song.patterns[0].clone()
+        "${p.name} · ${p.lines} rows"
+    } else {
+        "—".clone()
+    }
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_panel())
+        border: .Some(c_line())
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(12.0)
+    })
+    let section_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(c_muted()) })
+    let info_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted()) })
+    v.col("inspector", ui.Box { w: .Fixed { pt: 250.0 }, h: .Fill, gap: 8.0, style: panel_st }, |mut v| {
+        v.row("insp_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            v.label_styled("Inspector", section_st)
+            v.spacer("sp", .Fill, .Hug)
+            ui.kit.button(mut v, "hide_inspector", "Hide ›", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ToggleRightPanel)
+        })
+        v.scroll("insp_scroll", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }, |mut v| {
+            v.label_styled("Selected cell", section_st)
+            v.label_styled("Row ${s.row + 1}, track ${s.track + 1}", body_st)
+            v.label_styled(cell_lbl, info_st)
+            v.label_styled("Chordomat", section_st)
+            v.label_styled("${shape.name} on $root_name", info_st)
+            v.label_styled("Voices: $voiced_text", body_st)
+            v.label_styled("Snail origin: $origin_name", body_st)
+            v.label_styled("Pattern", section_st)
+            v.label_styled(pat_line, body_st)
+            v.label_styled("Tuning", section_st)
+            v.label_styled("${tune.name} · ${tune.divisions} per period", body_st)
+        })
+    })
 }
 
 // ---- drawing ---------------------------------------------------------------
@@ -405,6 +588,8 @@ fn draw_tracker(s: App, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "spd_dn", "Speed -", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SpeedStep { dir: -1 })
             ui.kit.button(mut v, "spd_up", "Speed +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .SpeedStep { dir: 1 })
         })
+        v.row("tracker_body", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+            v.col("tracker_main", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
         v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
             v.spacer("numgap", .Fixed { pt: 34.0 }, .Hug)
             for i in 0..tracks.len() {
@@ -472,6 +657,13 @@ fn draw_tracker(s: App, mut v: ui.View<Msg>) {
                 })
             }
         })
+            })
+            if s.right_open {
+                draw_inspector(s, mut v)
+            } else {
+                draw_right_strip(mut v, "‹ Info")
+            }
+        })
     })
 }
 
@@ -518,8 +710,13 @@ fn draw_chordomat(s: App, mut v: ui.View<Msg>) {
     })
 
     v.row("chordomat", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, |mut v| {
+        if s.left_open {
         v.col("left", ui.Box { w: .Fixed { pt: 300.0 }, h: .Fill, gap: 6.0 }, |mut v| {
-            v.label_styled("Chord shapes", section_st)
+            v.row("shapes_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                v.label_styled("Chord shapes", section_st)
+                v.spacer("sp", .Fill, .Hug)
+                ui.kit.button(mut v, "hide_shapes", "‹ Hide", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ToggleLeftPanel)
+            })
             v.scroll("shape_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
                 for i in 0..shapes.len() {
                     let sh = shapes.get_cloned(i) ?? shapes[0].clone()
@@ -530,6 +727,9 @@ fn draw_chordomat(s: App, mut v: ui.View<Msg>) {
                 }
             })
         })
+        } else {
+            draw_left_strip(mut v, "Shapes ›")
+        }
         v.col("right", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
             v.col("readout", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: panel_st }, |mut v| {
                 v.label_styled("${read.name} on $root_name", name_st)
@@ -563,71 +763,102 @@ fn draw_chordomat(s: App, mut v: ui.View<Msg>) {
 fn draw_snail(s: App, mut v: ui.View<Msg>) {
     let tune = s.song.tuning.clone()
     let notation = notation_id(s.notation)
-    let keys = darumaz.chords.spiral_keys(tune, s.origin)
-    let origin_name = degree_label(tune, s.origin, notation.clone())
+    let keys = darumaz.chords.spiral_keys(tune.clone(), s.origin)
+    let origin_name = degree_label(tune.clone(), s.origin, notation.clone())
+    let root_name = degree_label(tune.clone(), s.root, notation.clone())
 
     let info_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(c_ink()) })
     let body_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
-    let key_white = v.style(ui.Style {
-        bg: .Some(c_key())
+    let section_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(c_muted()) })
+    let name_st = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_BOLD), color: .Some(c_ink()) })
+    let panel_st = v.style(ui.Style {
+        bg: .Some(c_bg())
         border: .Some(c_line())
         border_w: 1.0
-        radius: 5.0
-        font: ui.Font.sized(12.0, ui.FACE_MONO)
-        color: .Some(c_ink())
-        hover_bg: .Some(ui.Color.over_srgb(c_key(), c_ink(), 0.10))
+        radius: 8.0
+        pad: ui.Insets.all(10.0)
     })
-    let key_black = v.style(ui.Style {
-        bg: .Some(c_red_dark())
+    let info_panel_st = v.style(ui.Style {
+        bg: .Some(c_panel())
         border: .Some(c_line())
         border_w: 1.0
-        radius: 5.0
-        font: ui.Font.sized(12.0, ui.FACE_MONO)
-        color: .Some(c_ink())
-        hover_bg: .Some(ui.Color.over_srgb(c_red_dark(), c_ink(), 0.10))
+        radius: 8.0
+        pad: ui.Insets.all(14.0)
     })
-    let key_sel = v.style(ui.Style {
-        bg: .Some(c_accent())
-        border: .Some(c_ink())
-        border_w: 1.0
-        radius: 5.0
-        font: ui.Font.sized(12.0, ui.FACE_MONO)
-        color: .Some(c_ink())
-    })
+
+    let root_cents = darumaz.tuning.fixed(darumaz.tuning.cents_of(tune.clone(), s.root.to_f64()), 1)
+    let root_hz = darumaz.tuning.fixed(darumaz.tuning.hz_of(tune.clone(), s.root.to_f64()), 2)
+    let root_visible = darumaz.chords.spiral_has_degree(keys.clone(), s.root)
+    let hover_name = if s.hover_key >= 0 { degree_label(tune.clone(), s.hover_key, notation.clone()) } else { "".clone() }
 
     v.col("snail", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
         v.row("origin", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
-            v.label_styled("Origin $origin_name (degree ${s.origin})   ·   ${keys.len()} keys", info_st)
+            v.label_styled("Origin $origin_name (degree ${s.origin})   ·   ${keys.len()} keys · up to three laps", info_st)
             v.spacer("sp", .Fill, .Hug)
             ui.kit.button(mut v, "org_m12", "-12", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OriginStep { dir: -12 })
             ui.kit.button(mut v, "org_m1", "-1", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OriginStep { dir: -1 })
             ui.kit.button(mut v, "org_p1", "+1", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OriginStep { dir: 1 })
             ui.kit.button(mut v, "org_p12", "+12", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OriginStep { dir: 12 })
         })
-        v.label_styled("Snail Keys: three laps of keys in spiral order. Red keys are the dark keys; * marks a new period. Click a key to set the Chordomat root.", body_st)
-        v.scroll("spiral", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
-            let per_row: u64 = 8
-            let rows = (keys.len() + per_row - 1) / per_row
-            for r in 0..rows {
-                v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
-                    for c in 0..per_row {
-                        let idx = r * per_row + c
-                        if idx < keys.len() {
-                            let k = keys.get_cloned(idx) ?? keys[0]
-                            let degree = k.degree
-                            let base = degree_label(tune, degree, notation.clone())
-                            let label = if k.turn { "$base*" } else { base }
-                            let st = if degree == s.root {
-                                key_sel
-                            } else if k.black {
-                                key_black
-                            } else {
-                                key_white
-                            }
-                            v.button_box("k$c", label, .Fill, .Fixed { pt: 32.0 }, st, .KeyPick { degree: degree })
+        v.row("snail_body", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
+            let hit_keys = keys.clone()
+            v.col("spiral_panel", ui.Box { w: .Fixed { pt: 500.0 }, h: .Fixed { pt: 500.0 }, style: panel_st }, |mut v| {
+                v.canvas("spiral_canvas", ui.Size { w: darumaz.chords.SPIRAL_SIZE, h: darumaz.chords.SPIRAL_SIZE }, |mut c, _| {
+                    paint_spiral(mut c, keys.clone(), s.root, s.hover_key)
+                })
+                v.on_input(|move ev| {
+                    if ev.kind is .Down { button: .Left, .. } {
+                        return match darumaz.chords.spiral_key_at(hit_keys.clone(), ev.x, ev.y) {
+                            .Some(degree) => .Send(.KeyPick { degree: degree })
+                            .None => .Take
                         }
                     }
+                    if ev.kind is .Move {
+                        let next = match darumaz.chords.spiral_key_at(hit_keys.clone(), ev.x, ev.y) {
+                            .Some(degree) => degree
+                            .None => -1
+                        }
+                        return .Send(.SpiralHover { degree: next })
+                    }
+                    if ev.kind is .Leave {
+                        return .Send(.SpiralHover { degree: -1 })
+                    }
+                    .Pass
                 })
+            })
+            if s.right_open {
+                v.col("info_panel", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: info_panel_st }, |mut v| {
+                    v.row("info_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        v.label_styled("Key info", section_st)
+                        v.spacer("sp", .Fill, .Hug)
+                        ui.kit.button(mut v, "hide_info", "Hide ›", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ToggleRightPanel)
+                    })
+                    v.label_styled("Chordomat root", section_st)
+                    v.label_styled("$root_name", name_st)
+                    v.label_styled("Degree ${s.root}  ·  $root_cents cents  ·  $root_hz Hz", info_st)
+                    v.row("key_nav", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                        ui.kit.button(mut v, "key_prev", "‹ Previous key", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .RootStep { dir: -1 })
+                        ui.kit.button(mut v, "key_next", "Next key ›", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .RootStep { dir: 1 })
+                        v.label_styled("steps the root", body_st)
+                    })
+                    if !root_visible {
+                        v.label_styled("The root is outside this window. Move Origin, or use the key buttons to bring it into view.", body_st)
+                    }
+                    if s.hover_key >= 0 {
+                        v.label_styled("Under the pointer", section_st)
+                        let hc = darumaz.tuning.fixed(darumaz.tuning.cents_of(tune.clone(), s.hover_key.to_f64()), 1)
+                        let hh = darumaz.tuning.fixed(darumaz.tuning.hz_of(tune.clone(), s.hover_key.to_f64()), 2)
+                        v.label_styled("$hover_name  ·  degree ${s.hover_key}  ·  $hc cents  ·  $hh Hz", info_st)
+                    } else {
+                        v.label_styled("Under the pointer: move over a key", body_st)
+                    }
+                    v.label_styled("The spiral", section_st)
+                    v.label_styled("One octave is one turn. ${tune.divisions} keys per period, at most three laps and 96 keys. Dark keys are red-tinted; the root is bright red; amber dots mark each lap start.", body_st)
+                    v.label_styled("Click a key to make it the Chordomat root. The outlined key is under the pointer. The key buttons step the root for keyboard and screen-reader use.", body_st)
+                })
+            } else {
+                v.spacer("sp_info", .Fill, .Hug)
+                draw_right_strip(mut v, "‹ Info")
             }
         })
     })
@@ -663,8 +894,14 @@ fn draw_tuning(s: App, mut v: ui.View<Msg>) {
     let mono_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
 
     v.row("tuning", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, |mut v| {
+        if s.left_open {
         v.col("library", ui.Box { w: .Fixed { pt: 380.0 }, h: .Fill, gap: 5.0 }, |mut v| {
-            v.label_styled("Tuning library · 127 tunings (22 EDO, 7 historic, 8 maqamat, 90 Sevish)", section_st)
+            v.row("lib_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                v.label_styled("Tuning library", section_st)
+                v.spacer("sp", .Fill, .Hug)
+                ui.kit.button(mut v, "hide_library", "‹ Hide", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ToggleLeftPanel)
+            })
+            v.label_styled("127 tunings · 22 EDO · 7 historic · 8 maqamat · 90 Sevish", section_st)
             v.row("cats1", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
                 for i in 0..5 {
                     let ckind: ui.kit.ButtonKind = if i == s.lib_cat { .Primary } else { .Secondary }
@@ -720,6 +957,9 @@ fn draw_tuning(s: App, mut v: ui.View<Msg>) {
                 }
             })
         })
+        } else {
+            draw_left_strip(mut v, "Library ›")
+        }
         v.col("detail", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
             v.col("summary", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: panel_st }, |mut v| {
                 v.label_styled("Tuning", section_st)
@@ -817,6 +1057,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
     match move msg {
         .Tab { i } => {
             s.tab = i
+            s.hover_key = -1
         }
         .NewDemo => {
             s.song = darumaz.song.demo(31)
@@ -828,6 +1069,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.open = false
             s.root = 4 * s.song.tuning.divisions.to_i64()
             s.origin = s.root
+            s.hover_key = -1
             stop_wav(s.wav_path.clone())
             s.playing = false
             s.status = "New 31-EDO demo. Select a cell, write a chord, or press Play."
@@ -844,6 +1086,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                 s.open = false
                 s.root = 4 * s.song.tuning.divisions.to_i64()
                 s.origin = s.root
+                s.hover_key = -1
                 stop_wav(s.wav_path.clone())
                 s.playing = false
                 s.status = "Opened ${s.path} (${s.song.title}, ${s.song.tuning.name})"
@@ -1011,6 +1254,9 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                 s.root = 0
             }
             let tune = s.song.tuning.clone()
+            let win = darumaz.chords.spiral_keys(tune.clone(), s.origin)
+            s.origin = darumaz.chords.spiral_origin_for(s.origin, s.root, win.len())
+            s.hover_key = -1
             s.status = "Chord root: ${darumaz.tuning.note_name(tune, s.root)} (degree ${s.root})"
         }
         .InvertStep { dir } => {
@@ -1049,14 +1295,34 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
         }
         .KeyPick { degree } => {
             s.root = degree
+            s.hover_key = degree
             let tune = s.song.tuning.clone()
             s.status = "Chord root: ${darumaz.tuning.note_name(tune, s.root)} (degree ${s.root})"
+        }
+        .SpiralHover { degree } => {
+            s.hover_key = degree
+            if degree >= 0 {
+                let tune = s.song.tuning.clone()
+                let c = darumaz.tuning.fixed(darumaz.tuning.cents_of(tune.clone(), degree.to_f64()), 1)
+                s.status = "Snail Keys: ${darumaz.tuning.note_name(tune, degree)} (degree $degree) · $c cents"
+            } else {
+                s.status = "Snail Keys: no key under the pointer"
+            }
+        }
+        .ToggleLeftPanel => {
+            s.left_open = !s.left_open
+            s.status = if s.left_open { "Left panel shown" } else { "Left panel collapsed" }
+        }
+        .ToggleRightPanel => {
+            s.right_open = !s.right_open
+            s.status = if s.right_open { "Right panel shown" } else { "Right panel collapsed" }
         }
         .OriginStep { dir } => {
             s.origin += dir
             if s.origin < 0 {
                 s.origin = 0
             }
+            s.hover_key = -1
             let tune = s.song.tuning.clone()
             s.status = "Snail origin: ${darumaz.tuning.note_name(tune, s.origin)} (degree ${s.origin})"
         }
@@ -1067,6 +1333,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.root = 4 * clamped
             s.origin = s.root
             s.kbm_choice = 0
+            s.hover_key = -1
             let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(s.song.tuning), 3)
             s.status = "Tuning: ${s.song.tuning.name} · $stp cents per step"
         }
@@ -1076,6 +1343,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.root = 4 * clamped.to_i64()
             s.origin = s.root
             s.kbm_choice = 0
+            s.hover_key = -1
             let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(s.song.tuning), 3)
             s.status = "Tuning: ${s.song.tuning.name} · $stp cents per step"
         }
@@ -1098,6 +1366,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                     s.root = 4 * s.song.tuning.divisions.to_i64()
                     s.origin = s.root
                     s.kbm_choice = kbm_choice_for(s.song.tuning)
+                    s.hover_key = -1
                     s.status = "Sevish ${e.category}: ${e.name} · ${e.notes} notes · ${e.file_name}"
                 }
             }
@@ -1110,6 +1379,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                 s.root = 4 * item.tuning.divisions.to_i64()
                 s.origin = s.root
                 s.kbm_choice = kbm_choice_for(s.song.tuning)
+                s.hover_key = -1
                 let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(item.tuning), 3)
                 s.status = "Historic tuning: ${item.tuning.name} · $stp cents per step"
             }
@@ -1122,6 +1392,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                 s.root = 4 * item.tuning.divisions.to_i64()
                 s.origin = s.root
                 s.kbm_choice = kbm_choice_for(s.song.tuning)
+                s.hover_key = -1
                 let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(item.tuning), 3)
                 s.status = "Maqam: ${item.tuning.name} · $stp cents per step"
             }

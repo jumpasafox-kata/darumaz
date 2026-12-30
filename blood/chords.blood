@@ -407,17 +407,35 @@ pub fn black_steps(t: darumaz.tuning.Tuning) -> Vec<u64> {
     out
 }
 
-/// One key of the Snail Keys spiral.
+/// Size and radii of the spiral canvas, matching `src/spiral.ts` and
+/// `native-app/src/app/spiral.rs`.
+pub const SPIRAL_SIZE: f32 = 480.0
+pub const SPIRAL_CENTER: f32 = 240.0
+pub const SPIRAL_R0: f32 = 64.0
+pub const SPIRAL_R1: f32 = 214.0
+pub const SPIRAL_KEY_THICK: f32 = 17.0
+pub const SPIRAL_BLACK_THICK: f32 = 11.0
+pub const SPIRAL_KEY_LONGEST: f32 = 34.0
+
+/// One key of the Snail Keys spiral, with the point it sits on.
 @derive(Copy)
 pub struct SpiralKey {
     pub degree: i64
     pub black: bool
     /// First degree of a lap (an octave): marks where the laps count.
     pub turn: bool
+    /// Canvas centre of the key, in points.
+    pub x: f32
+    pub y: f32
+    /// Polar angle on the spiral, in radians.
+    pub angle: f32
+    /// Half the tangential width of the key.
+    pub half: f32
 }
 
 /// The keys Snail Keys draws for a tuning from `origin`: three laps, at most
-/// 96 keys, one per degree. The degree set and dark keys match `spiral.ts`.
+/// 96 keys, one per degree, wound outward on an Archimedean spiral. The degree
+/// set, dark keys and key points match `spiral.ts`.
 pub fn spiral_keys(t: darumaz.tuning.Tuning, origin: i64) -> Vec<SpiralKey> {
     let d = if t.divisions < 1 { 1 } else { t.divisions }
     let n = 3 * d + 1
@@ -430,18 +448,99 @@ pub fn spiral_keys(t: darumaz.tuning.Tuning, origin: i64) -> Vec<SpiralKey> {
     let darks = black_steps(t)
     let out = Vec.new<SpiralKey>()
     let i: u64 = 0
+    let pi: f32 = 3.141592653589793
+    let tau: f32 = 6.283185307179586
     while i < n {
         let degree = origin + i.to_i64()
         let di = d.to_i64()
         let step = (((degree % di) + di) % di).to_u64()
+        let frac = i.to_f32() / (n - 1).to_f32()
+        let r = SPIRAL_R0 + (SPIRAL_R1 - SPIRAL_R0) * frac
+        let angle = -pi * 0.5 + (i.to_f32() / d.to_f32()) * tau
+        let gap = r * tau / d.to_f32()
+        let half = gap * 0.43
+        if half < 3.2 {
+            half = 3.2
+        }
+        if half > SPIRAL_KEY_LONGEST * 0.5 {
+            half = SPIRAL_KEY_LONGEST * 0.5
+        }
         out.push(SpiralKey {
             degree,
             black: darks.contains(step),
             turn: step == 0,
+            x: SPIRAL_CENTER + std.f32.cos(angle) * r,
+            y: SPIRAL_CENTER + std.f32.sin(angle) * r,
+            angle,
+            half,
         })
         i += 1
     }
     out
+}
+
+/// The degree of the spiral key under a canvas point, or None. The test uses
+/// the drawn bar of each key (a dark key sits further out and is shorter), with
+/// a small margin around it. When two bars overlap the nearer centre wins, so
+/// clicks on the gaps hit nothing.
+pub fn spiral_key_at(keys: Vec<SpiralKey>, x: f32, y: f32) -> Option<i64> {
+    let best: i64 = -1
+    let best_gap: f32 = 99999.0
+    let pad: f32 = 2.5
+    let i: u64 = 0
+    while i < keys.len() {
+        let k = keys.get_cloned(i) ?? keys[0]
+        let thick = if k.black { SPIRAL_BLACK_THICK } else { SPIRAL_KEY_THICK }
+        let shift = if k.black { 1.5 + thick * 0.5 } else { 0.0 }
+        let ca = std.f32.cos(k.angle)
+        let sa = std.f32.sin(k.angle)
+        let dx = x - k.x
+        let dy = y - k.y
+        // u runs along the radius, v across the spiral.
+        let u = dx * ca + dy * sa - shift
+        let v = -dx * sa + dy * ca
+        if std.f32.abs(u) <= thick * 0.5 + pad && std.f32.abs(v) <= k.half + pad {
+            let gap = u * u + v * v
+            if gap < best_gap {
+                best_gap = gap
+                best = k.degree
+            }
+        }
+        i += 1
+    }
+    if best < 0 { .None } else { .Some(best) }
+}
+
+/// True when `degree` is one of the keys in this spiral window.
+pub fn spiral_has_degree(keys: Vec<SpiralKey>, degree: i64) -> bool {
+    let i: u64 = 0
+    while i < keys.len() {
+        let k = keys.get_cloned(i) ?? keys[0]
+        if k.degree == degree {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// The origin to use so a spiral window of `count` keys shows `degree`: the
+/// current origin when the degree is already inside, otherwise the smallest
+/// move that brings it into view. It never goes below zero.
+pub fn spiral_origin_for(origin: i64, degree: i64, count: u64) -> i64 {
+    let n = if count < 1 { 1 } else { count }.to_i64()
+    if degree < 0 {
+        return 0
+    }
+    if degree < origin {
+        return degree
+    }
+    if degree >= origin + n {
+        let next = degree - n + 1
+        if next < 0 { 0 } else { next }
+    } else {
+        origin
+    }
 }
 
 test "12-EDO major and minor spelling" {
@@ -543,4 +642,32 @@ test "snail keys spiral and black keys" {
     assert spiral_keys(t31, 62).len() == 94
     // 64-EDO would give 193 keys in three laps; the spiral caps at 96.
     assert spiral_keys(darumaz.tuning.edo(64), 0).len() == 96
+    // The first key sits at the top of the inner radius; key 12 finishes the
+    // first lap, and key 36 finishes the third at the outer radius.
+    let k0 = keys.get_cloned(0) ?? keys[0]
+    assert std.f32.abs(k0.x - 240.0) < 0.01 && std.f32.abs(k0.y - 176.0) < 0.01
+    let k12 = keys.get_cloned(12) ?? keys[0]
+    assert std.f32.abs(k12.x - 240.0) < 0.01 && std.f32.abs(k12.y - 126.0) < 0.01
+    let k36 = keys.get_cloned(36) ?? keys[0]
+    assert std.f32.abs(k36.x - 240.0) < 0.01 && std.f32.abs(k36.y - 26.0) < 0.01
+    // Hit testing picks the key at its point and misses the empty gaps.
+    assert spiral_key_at(keys.clone(), 240.0, 26.0) == .Some(36)
+    assert spiral_key_at(keys.clone(), 240.0, 176.0) == .Some(0)
+    assert spiral_key_at(keys.clone(), 5.0, 5.0) == .None
+    assert spiral_key_at(keys.clone(), 240.0, 240.0) == .None
+    // A dark key is shifted outward and is shorter, so the hit test follows
+    // its drawn bar: a corner of key 1 is inside, though it is over 18 points
+    // from the unshifted centre.
+    let k1 = keys.get_cloned(1) ?? keys[0]
+    let ca = std.f32.cos(k1.angle)
+    let sa = std.f32.sin(k1.angle)
+    assert spiral_key_at(keys.clone(), k1.x + ca * 12.0 - sa * 15.0, k1.y + sa * 12.0 + ca * 15.0) == .Some(1)
+    assert spiral_key_at(keys.clone(), k1.x + ca * 7.0, k1.y + sa * 7.0) == .Some(1)
+    // Window helpers: the root stays visible when the window moves for it.
+    assert spiral_has_degree(keys.clone(), 0) && spiral_has_degree(keys.clone(), 36)
+    assert !spiral_has_degree(keys.clone(), 37)
+    assert spiral_origin_for(0, 12, 37) == 0
+    assert spiral_origin_for(0, 40, 37) == 4
+    assert spiral_origin_for(36, 30, 37) == 30
+    assert spiral_origin_for(10, -3, 37) == 0
 }
