@@ -79,6 +79,14 @@ pub struct Track {
     pub sends: Vec<f64>
 }
 
+/// One effect command on a cell: command 0..=31 (0-9, A-V) and value 0..=255,
+/// in the .drmi `fx` object shape.
+@derive(Copy, Eq)
+pub struct Fx {
+    pub cmd: u64
+    pub val: u64
+}
+
 pub struct Cell {
     /// Degree (may be fractional in odd tunings); -1 is OFF and -2 is CUT.
     pub note: Option<f64>
@@ -91,6 +99,8 @@ pub struct Cell {
     pub len: Option<i64>
     /// Micro offset inside the row, in ticks.
     pub at: Option<f64>
+    /// Effect command (arpeggio, slide, vibrato, filter, tempo...), if any.
+    pub fx: Option<Fx>
 }
 
 pub struct Pattern {
@@ -282,6 +292,7 @@ pub fn empty_cell() -> Cell {
         vol: .None,
         len: .None,
         at: .None,
+        fx: .None,
     }
 }
 
@@ -496,6 +507,159 @@ pub fn order_seconds(s: Song) -> f64 {
     rows_seconds(s, 0, order_rows(s))
 }
 
+/// The effect code for a command number 0..=31: 0-9, then A-V like Daruma.
+pub fn fx_code(cmd: u64) -> str {
+    let n = if cmd > 31 { 31 } else { cmd }
+    let names = "0 1 2 3 4 5 6 7 8 9 A B C D E F G H I J K L M N O P Q R S T U V".split(" ")
+    names.get_cloned(n) ?? "0"
+}
+
+/// A three-character effect label, e.g. `0F0` (arpeggio) or `A40` (volume).
+pub fn fx_text(fx: Fx) -> str {
+    let digits = "0 1 2 3 4 5 6 7 8 9 A B C D E F".split(" ")
+    let val = if fx.val > 255 { 255 } else { fx.val }
+    let hi = digits.get_cloned(val / 16) ?? "0"
+    let lo = digits.get_cloned(val % 16) ?? "0"
+    "${fx_code(fx.cmd)}${hi}${lo}"
+}
+
+/// Number of quick effect presets in the editor (0 is none).
+pub fn fx_preset_count() -> u64 {
+    16
+}
+
+/// One quick effect preset for the editor, or None for "no effect".
+pub fn fx_preset(i: u64) -> Option<Fx> {
+    if i == 1 { .Some(Fx { cmd: 0, val: 240 }) }
+    else if i == 2 { .Some(Fx { cmd: 1, val: 240 }) }
+    else if i == 3 { .Some(Fx { cmd: 2, val: 240 }) }
+    else if i == 4 { .Some(Fx { cmd: 3, val: 0 }) }
+    else if i == 5 { .Some(Fx { cmd: 4, val: 132 }) }
+    else if i == 6 { .Some(Fx { cmd: 5, val: 240 }) }
+    else if i == 7 { .Some(Fx { cmd: 6, val: 128 }) }
+    else if i == 8 { .Some(Fx { cmd: 10, val: 64 }) }
+    else if i == 9 { .Some(Fx { cmd: 14, val: 0 }) }
+    else if i == 10 { .Some(Fx { cmd: 15, val: 6 }) }
+    else if i == 11 { .Some(Fx { cmd: 16, val: 128 }) }
+    else if i == 12 { .Some(Fx { cmd: 17, val: 128 }) }
+    else if i == 13 { .Some(Fx { cmd: 18, val: 128 }) }
+    else if i == 14 { .Some(Fx { cmd: 19, val: 128 }) }
+    else if i == 15 { .Some(Fx { cmd: 12, val: 16 }) }
+    else { .None }
+}
+
+/// Short description for each editor effect preset.
+pub fn fx_preset_name(i: u64) -> str {
+    if i == 1 { "0F0 arpeggio" }
+    else if i == 2 { "1F0 slide up" }
+    else if i == 3 { "2F0 slide down" }
+    else if i == 4 { "300 portamento" }
+    else if i == 5 { "484 vibrato" }
+    else if i == 6 { "5F0 volume slide" }
+    else if i == 7 { "680 pan" }
+    else if i == 8 { "A40 volume" }
+    else if i == 9 { "E00 detune" }
+    else if i == 10 { "F06 tempo" }
+    else if i == 11 { "G80 low-pass" }
+    else if i == 12 { "H80 high-pass" }
+    else if i == 13 { "I80 band-pass" }
+    else if i == 14 { "J80 drive" }
+    else if i == 15 { "C10 fade out" }
+    else { "none" }
+}
+
+/// A copy of a cell with its effect command replaced.
+pub fn cell_with_fx(cell: Cell, fx: Option<Fx>) -> Cell {
+    Cell { fx: fx.clone(), ..cell.clone() }
+}
+
+/// A copy of a pattern with a new row count: growing adds empty rows with the
+/// same track width, shortening trims rows from the end.
+pub fn resize_pattern(p: Pattern, new_lines: u64) -> Pattern {
+    let lines = if new_lines < 1 { 1 } else if new_lines > 256 { 256 } else { new_lines }
+    let width = if p.rows.len() > 0 {
+        (p.rows.get_cloned(0) ?? Vec.new<Cell>()).len()
+    } else {
+        0
+    }
+    let out = Vec.new<Vec<Cell>>()
+    let r: u64 = 0
+    while r < lines {
+        if r < p.rows.len() {
+            out.push(p.rows.get_cloned(r) ?? Vec.new<Cell>())
+        } else {
+            let line = Vec.new<Cell>()
+            let c: u64 = 0
+            while c < width {
+                line.push(empty_cell())
+                c += 1
+            }
+            out.push(line)
+        }
+        r += 1
+    }
+    Pattern { name: p.name.clone(), lines, rows: out }
+}
+
+/// Grow or shorten one pattern by `delta` rows (clamped to 1..=256).
+pub fn pattern_resize(s: Song, p: u64, delta: i64) -> Song {
+    let out = s.clone()
+    if p < out.patterns.len() {
+        let pat = out.patterns.get_cloned(p) ?? Pattern { name: "", lines: 0, rows: Vec.new<Vec<Cell>>() }
+        let target = pat.lines.to_i64() + delta
+        let clamped = if target < 1 { 1 } else if target > 256 { 256 } else { target }
+        out.patterns[p] = resize_pattern(pat, clamped.to_u64())
+    }
+    out
+}
+
+/// Append a new 16-row pattern with one cell per track.
+pub fn add_pattern(s: Song) -> Song {
+    let out = s.clone()
+    let cols = if out.tracks.len() > 0 { out.tracks.len() } else { 3 }
+    let rows = empty_rows(16, cols)
+    let name = "Pattern ${out.patterns.len() + 1}"
+    out.patterns.push(Pattern { name, lines: 16, rows })
+    out
+}
+
+/// Append a deep copy of one pattern and return the song.
+pub fn duplicate_pattern(s: Song, p: u64) -> Song {
+    let out = s.clone()
+    if p < out.patterns.len() {
+        let pat = out.patterns.get_cloned(p) ?? Pattern { name: "", lines: 0, rows: Vec.new<Vec<Cell>>() }
+        out.patterns.push(Pattern { name: "${pat.name} copy", lines: pat.lines, rows: pat.rows.clone() })
+    }
+    out
+}
+
+/// Append a pattern slot to the order (an empty order starts with pattern 1).
+pub fn order_append(s: Song, p: u64) -> Song {
+    let out = s.clone()
+    if p < out.patterns.len() {
+        if out.order.is_empty() && out.patterns.len() > 0 {
+            out.order.push(0)
+        }
+        out.order.push(p)
+    }
+    out
+}
+
+/// Remove the last order slot, keeping at least one slot.
+pub fn order_remove_last(s: Song) -> Song {
+    let out = s.clone()
+    if out.order.len() > 1 {
+        let kept = Vec.new<u64>()
+        let i: u64 = 0
+        while i + 1 < out.order.len() {
+            kept.push(out.order.get_cloned(i) ?? 0)
+            i += 1
+        }
+        out.order = kept
+    }
+    out
+}
+
 /// Apply a Chordomat (or Snail Keys) write to one cell: the lowest voice goes
 /// in `note`, the rest in `chord` (at most `MAX_VOICES`), an explicit gate in
 /// `len`, and a set instrument stays while an empty cell takes the writer's.
@@ -599,6 +763,18 @@ priv fn tuning_from_json(v: std.json.Value) -> darumaz.tuning.Tuning {
             i += 1
         }
     }
+    // Original Scala interval spellings, parallel to `steps`; missing or null
+    // entries write that degree as cents.
+    let intervals = Vec.new<str>()
+    let ints_json = jget(v, "intervals")
+    if ints_json.is_array() {
+        let ii: u64 = 0
+        while ii < steps.len() {
+            let raw = ints_json.at(ii) ?? std.json.Value.Null
+            intervals.push(raw.as_str() ?? "")
+            ii += 1
+        }
+    }
     let period = jf(v, "periodCents", 1200.0)
     let root = jf(v, "rootHz", darumaz.tuning.C0_HZ)
     let divisions = ju(v, "divisions", 12)
@@ -613,16 +789,45 @@ priv fn tuning_from_json(v: std.json.Value) -> darumaz.tuning.Tuning {
     } else {
         name
     }
-    if steps.len() > 0 {
-        darumaz.tuning.scale(out_name, period, root, steps)
+    let base = if steps.len() > 0 {
+        darumaz.tuning.scale_with_intervals(out_name, period, root, steps, intervals)
     } else {
+        let divs = if divisions > darumaz.tuning.MAX_EDO { darumaz.tuning.MAX_EDO } else { divisions }
         darumaz.tuning.Tuning {
             name: out_name,
             scale_steps: Vec.new<f64>(),
-            divisions,
+            intervals: Vec.new<str>(),
+            divisions: divs,
             period_cents: period,
             root_hz: root,
+            kbm: .None,
         }
+    }
+    let kbm_json = jget(v, "kbm")
+    if kbm_json.is_object() {
+        let map = Vec.new<i64>()
+        let map_json = jget(kbm_json, "map")
+        if map_json.is_array() {
+            let mi: u64 = 0
+            while mi < map_json.len() {
+                map.push((map_json.at(mi) ?? std.json.Value.Null).as_i64() ?? -1)
+                mi += 1
+            }
+        }
+        let k = darumaz.tuning.Kbm {
+            name: js(kbm_json, "name", "keyboard map"),
+            size: ju(kbm_json, "size", 12),
+            first: jf(kbm_json, "first", 0.0).to_i64(),
+            last: jf(kbm_json, "last", 127.0).to_i64(),
+            middle: jf(kbm_json, "middle", 60.0).to_i64(),
+            ref_note: jf(kbm_json, "refNote", -1.0).to_i64(),
+            ref_hz: jf(kbm_json, "refHz", 0.0),
+            octave: jf(kbm_json, "octave", 12.0).to_i64(),
+            map,
+        }
+        darumaz.tuning.with_kbm(base, k)
+    } else {
+        base
     }
 }
 
@@ -805,6 +1010,22 @@ priv fn cell_from_json(v: std.json.Value) -> Cell {
     } else {
         .None
     }
+    let fx_v = jget(v, "fx")
+    let fx: Option<Fx> = if fx_v.is_object() {
+        let cmd_f = (fx_v.get("cmd") ?? std.json.Value.Null).as_f64()
+        let val_f = (fx_v.get("val") ?? std.json.Value.Null).as_f64()
+        if cmd_f is .Some(cv) && val_f is .Some(vv) {
+            let c = std.f64.round(cv)
+            let v2 = std.f64.round(vv)
+            let cc = if c < 0.0 { 0 } else if c > 31.0 { 31 } else { c.to_i64() }
+            let vv2 = if v2 < 0.0 { 0 } else if v2 > 255.0 { 255 } else { v2.to_i64() }
+            .Some(Fx { cmd: cc.to_u64(), val: vv2.to_u64() })
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
     Cell {
         note,
         chord,
@@ -812,6 +1033,7 @@ priv fn cell_from_json(v: std.json.Value) -> Cell {
         vol,
         len,
         at,
+        fx,
     }
 }
 
@@ -1086,6 +1308,47 @@ pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
                     i += 1
                 }
             })
+            let any_spelling = false
+            let sp: u64 = 0
+            while sp < s.tuning.intervals.len() {
+                if !(s.tuning.intervals.get_cloned(sp) ?? "").is_empty() {
+                    any_spelling = true
+                }
+                sp += 1
+            }
+            if any_spelling {
+                w.field_array("intervals", { w =>
+                    let i: u64 = 0
+                    while i < s.tuning.scale_steps.len() {
+                        let iv = s.tuning.intervals.get_cloned(i) ?? ""
+                        if iv.is_empty() {
+                            w.value(std.json.Value.Null)
+                        } else {
+                            w.value(iv)
+                        }
+                        i += 1
+                    }
+                })
+            }
+        }
+        if s.tuning.kbm is .Some(k) {
+            w.field_object("kbm", { w =>
+                w.field_str("name", k.name)
+                w.field_u64("size", k.size)
+                w.field_i64("first", k.first)
+                w.field_i64("last", k.last)
+                w.field_i64("middle", k.middle)
+                w.field_i64("refNote", k.ref_note)
+                w.field_f64("refHz", k.ref_hz)
+                w.field_i64("octave", k.octave)
+                w.field_array("map", { w =>
+                    let i: u64 = 0
+                    while i < k.map.len() {
+                        w.value(k.map.get_cloned(i) ?? -1)
+                        i += 1
+                    }
+                })
+            })
         }
     })
     w.field_array("tracks", { w =>
@@ -1215,6 +1478,14 @@ pub fn to_drmi(s: Song) -> str fails { std.Malformed } {
                         if cell.at is .Some(a) {
                             w.field_f64("at", a)
                         }
+                        if cell.fx is .Some(fx) {
+                            w.field_object("fx", { w =>
+                                w.field_u64("cmd", fx.cmd)
+                                w.field_u64("val", fx.val)
+                            })
+                        } else {
+                            w.field_null("fx")
+                        }
                         w.end_object()
                         c += 1
                     }
@@ -1340,6 +1611,7 @@ priv fn single(degree: f64, inst: u64, vol: f64, len: Option<i64>) -> Cell {
         vol: .Some(vol),
         len,
         at: .None,
+        fx: .None,
     }
 }
 
@@ -1609,4 +1881,66 @@ test "12-EDO demo keeps chord roots on the octave" {
     assert chord.note == .Some(48.0)
     assert chord.chord == [52.0, 55.0]
     assert cell_at(s, 0, 0, 0).note == .Some(48.0)
+}
+
+test "effect commands format, preset and round trip through drmi" {
+    assert fx_code(0) == "0"
+    assert fx_code(10) == "A"
+    assert fx_code(31) == "V"
+    assert fx_text(Fx { cmd: 0, val: 240 }) == "0F0"
+    assert fx_text(Fx { cmd: 10, val: 64 }) == "A40"
+    assert fx_text(Fx { cmd: 15, val: 6 }) == "F06"
+    assert fx_preset_count() == 16
+    assert fx_preset(0).is_none()
+    assert fx_preset_name(1) == "0F0 arpeggio"
+    assert fx_preset_name(8) == "A40 volume"
+    let p1 = fx_preset(1) ?? Fx { cmd: 0, val: 0 }
+    assert fx_text(p1) == "0F0"
+    let s = demo(12)
+    let made = cell_with_fx(cell_at(s, 0, 0, 0), fx_preset(8))
+    let rows = s.patterns[0].rows.clone()
+    put_cell(mut rows, 0, 0, made)
+    s.patterns[0].rows = rows
+    let back = from_drmi(to_drmi(s)?)?
+    let c = cell_at(back, 0, 0, 0)
+    assert c.fx is .Some(_)
+    let f = c.fx ?? Fx { cmd: 0, val: 0 }
+    assert f.cmd == 10
+    assert f.val == 64
+    assert fx_text(f) == "A40"
+}
+
+test "pattern resize, add, duplicate and order append" {
+    let base = demo(12)
+    assert base.patterns[0].lines == 16
+    let grown = pattern_resize(base, 0, 4)
+    assert grown.patterns[0].lines == 20
+    assert grown.patterns[0].rows.len() == 20
+    assert cell_at(grown, 0, 0, 1).note == .Some(48.0)
+    assert grown.patterns[0].rows[19].len() == 3
+    let shrunk = pattern_resize(grown, 0, -100)
+    assert shrunk.patterns[0].lines == 1
+    assert shrunk.patterns[0].rows.len() == 1
+    assert cell_at(shrunk, 0, 0, 1).note == .Some(48.0)
+    let capped = pattern_resize(base, 1, 1000)
+    assert capped.patterns[1].lines == 256
+    let added = add_pattern(base)
+    assert added.patterns.len() == 3
+    assert added.patterns[2].lines == 16
+    assert added.patterns[2].rows.len() == 16
+    assert added.patterns[2].rows[0].len() == 3
+    let duped = duplicate_pattern(base, 1)
+    assert duped.patterns.len() == 3
+    assert duped.patterns[2].name == "B Blood copy"
+    assert duped.patterns[2].rows[0].len() == 3
+    assert cell_at(duped, 2, 0, 1).note == cell_at(duped, 1, 0, 1).note
+    let ordered = order_append(base, 1)
+    assert ordered.order == [0, 0, 1, 0, 1]
+    let removed = order_remove_last(ordered)
+    assert removed.order == [0, 0, 1, 0]
+    // An empty order starts with the first pattern before appending.
+    let empty = base.clone()
+    empty.order = Vec.new<u64>()
+    let once = order_append(empty, 1)
+    assert once.order == [0, 1]
 }

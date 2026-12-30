@@ -7,8 +7,8 @@ Blood code can change apart from the Tauri app.
   `blood lint` and `blood test` after edits. Do not use `let mut`; write
   explicit `pub`/`priv`, `fails { }` and `provide`.
 - `blood/gui.blood` is the native `pkg/ui` window; `blood/main.blood` is the
-  `darumaz` CLI; `chords.blood`, `tuning.blood`, `song.blood` and `render.blood`
-  are the core.
+  `darumaz` CLI; `chords.blood`, `tuning.blood`, `sevish.blood`,
+  `notations.blood`, `song.blood` and `render.blood` are the core.
 - `assets/Darumaz.icns` and `assets/Darumaz.ico` are copies of the red
   `DarumaBlood` art from the main Daruma repository (`brand/DarumaBlood.*`).
   The main repo's `brand/tools/build.py` is the source of that art; do not edit

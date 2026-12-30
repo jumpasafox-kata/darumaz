@@ -10,19 +10,25 @@ main Daruma app (TypeScript, Tauri and a Rust audio host):
 
 ## What it does
 
-- **Tuning engine**: 1..64 EDO, historical scales (Just major, Quarter-comma
-  meantone, Bohlen–Pierce 13-ED3) and scales from Sevish's tunings pack
-  (Porcupine[7] 22 TET, 10 ED3, 10 EDphi).
+- **Tuning engine**: 1..64 EDO, Scala `.scl` import/export, Scala `.kbm`
+  keyboard maps, all 90 scales and 9 keyboard maps of Sevish's Tunings Pack v1.1
+  embedded as text, 22 EDO presets, 7 historic tuning systems, 8 maqamat and
+  all 21 Daruma notations (Names, Glyphs, Hex, I Ching, Maqam, Arabic, Farsi,
+  Russian, Chinese, Japanese, Korean, French, Spanish, Inuktitut, Runic, Ogham,
+  Old Hungarian, Coptic, Gothic, Sargam, Jianpu).
 - **Chordomat**: 17 chord shapes, spelling, inversions, open spread and
   readouts; the window writes chords at quarter-note length and the CLI takes
   `--length` for other lengths.
 - **Snail Keys**: the three-lap key set for the current tuning, with dark keys,
   period markers and origin stepping.
-- **Tracker**: pattern stepping, BPM and speed, track mute and solo, a row grid
-  with cell selection, note stepping and cell clear.
-- **Song model**: reads and writes Daruma's `.drmi` project JSON. The CLI
+- **Tracker**: pattern stepping, new and duplicated patterns, rows -/+4, order
+  slot chips with add and drop, BPM and speed, track mute and solo, a row grid
+  with cell selection, note stepping, clear, and quick effect-command presets
+  (codes such as `0F0`; stored and saved, not performed by the renderer yet).
+- **Song model**: reads and writes Daruma's `.drmi` project JSON, including
+  effect commands, sends, returns, swing, tempo lane and keyboard maps. The CLI
   `chord` command patches one cell in place and keeps every field the Blood
-  model does not track (effects, sends, samples).
+  model does not track (samples, unsupported inserts).
 - **Renderer**: 16-bit stereo WAV at 44.1 kHz, with a reduced version of the
   app's synth (oscillator, lowpass voice filter, `filtermangler` insert stages,
   ADSR, track gain and pan, mono sends to four return buses, master gain).
@@ -36,9 +42,10 @@ The window is 1120 × 780 and has four tabs:
 - **Snail Keys**: three laps of keys in spiral order, drawn as a grid. Red keys
   are the dark keys; `*` marks a new period. Click a key to set the Chordomat
   root, or use the origin buttons.
-- **Tuning**: EDO buttons and step controls, the historical and Sevish scales,
-  and a note-name and cents readout (the first 24 keys of the period when the
-  tuning has more than 24).
+- **Tuning**: a 127-tuning library (22 EDO presets, 7 historic systems, 8
+  maqamat, all 90 Sevish scales grouped by the pack's four categories), a
+  keyboard map selector, all 21 notations, and a note-name and cents grid for
+  every key of the period. The notation applies to every note column.
 
 Open and Save use `~/Darumaz.drmi`. Render WAV and Play use `~/Darumaz.wav`.
 On macOS, Play starts `afplay` in the background and Stop ends it.
@@ -48,9 +55,12 @@ On macOS, Play starts `afplay` in the background and Stop ends it.
 Darumaz is a smaller second implementation, not a full copy of Daruma:
 
 - Snail Keys is a flat grid in spiral key order, not the curved spiral.
-- The Tuning readout lists at most 24 keys of a period.
 - Open, Save, render and playback use fixed paths in the home folder; there are
   no file dialogs.
+- Effect commands are read, saved and edited as data, but the Blood renderer
+  does not perform the step effects yet. Automation lanes, Piano Keys,
+  PolyMetatron, MIDI export, undo/redo, the plugin browser and the full mixer
+  are not in the Blood window.
 - The renderer simplifies the app's Plaits voices: saw, square, pulse,
   triangle and sine are classic oscillators, noise is deterministic white
   noise, FM is two-operator sine FM, and super is four detuned saws.
@@ -78,7 +88,7 @@ transitive packages) to a commit of `anomalyco/blood`.
 ```
 cd blood
 blood check && blood lint
-blood test                                             # 48 tests
+blood test                                             # 60 tests
 blood build darumaz.gui.main -o ../darumaz             # native Darumaz window
 blood build darumaz.main -o ../darumaz-cli             # command-line core
 ```
@@ -105,12 +115,22 @@ bundle is ad-hoc signed for local use.
 
 ```
 ./darumaz-cli tune 31                                  # one octave of 31-EDO
+./darumaz-cli tunings                                  # all 90 Sevish scales
+./darumaz-cli tunings --category "World Scales"        # one pack category
+./darumaz-cli kbms                                     # the 9 Sevish .kbm maps
+./darumaz-cli tune --scale "10 ED3"                    # play a Sevish scale
+./darumaz-cli tune --scale "Chopi Xylophone" --kbm "7 on white"
+./darumaz-cli tune --scl myscale.scl                   # any Scala .scl file
+./darumaz-cli tune --scale "10 ED3" --notation jianpu  # any of the 21 notations
+./darumaz-cli scl "Porcupine[7]" porc.scl              # export a scale as .scl
+./darumaz-cli kbm "Chopi Xylophone" chopi.kbm          # export a map as .kbm
 ./darumaz-cli chords --edo 31 --root 124               # Chordomat readouts
 ./darumaz-cli spiral 12 --keys                         # Snail Keys
 ./darumaz-cli demo song.drmi --edo 31                  # write a demo project
 ./darumaz-cli chord examples/demo-31edo.drmi out.drmi --shape maj7 --pattern 0 --row 2 --track 1 --length 2
 ./darumaz-cli inspect examples/demo-31edo.drmi        # project summary
 ./darumaz-cli render examples/demo-31edo.drmi song.wav --seconds 0
+./darumaz-cli render examples/demo-31edo.drmi stem.wav --track 1  # one track as a stem
 ```
 
 `--seconds 0` renders the whole order. `examples/demo-31edo.drmi` is a small
@@ -122,7 +142,9 @@ bundle is ad-hoc signed for local use.
   Tuning) and message handling.
 - `blood/main.blood`: the `darumaz` command-line tool.
 - `blood/chords.blood`: Chordomat shapes, voicing, spelling and Snail Keys keys.
-- `blood/tuning.blood`: EDO, scales, cents and note names.
+- `blood/tuning.blood`: EDO, scales, Scala `.scl`/`.kbm`, cents and note names.
+- `blood/sevish.blood`: the 90 embedded Sevish `.scl` scales and 9 `.kbm` maps.
+- `blood/notations.blood`: the 21 notations, historic tuning systems and maqamat.
 - `blood/song.blood`: `.drmi` model, demo song, file conversion.
 - `blood/render.blood`: WAV renderer and synthesis.
 - `blood/package.blood`, `blood/package.lock`: Blood package manifest and lock.

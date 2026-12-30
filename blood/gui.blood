@@ -18,6 +18,13 @@ pub enum Msg {
     PatternStep { dir: i64 },
     NoteStep { dir: i64 },
     ClearCell,
+    AddPattern,
+    DupPattern,
+    RowsStep { dir: i64 },
+    OrderAdd,
+    OrderRemove,
+    OrderPick { i: u64 },
+    FxCycle { dir: i64 },
     ShapePick { i: u64 },
     RootStep { dir: i64 },
     InvertStep { dir: i64 },
@@ -27,7 +34,12 @@ pub enum Msg {
     OriginStep { dir: i64 },
     EdoStep { dir: i64 },
     EdoPick { n: u64 },
-    ScalePick { i: u64 },
+    LibCat { i: u64 },
+    SevishPick { i: u64 },
+    SystemPick { i: u64 },
+    MaqamPick { i: u64 },
+    NotationPick { i: u64 },
+    KbmStep { dir: i64 },
     BpmStep { dir: i64 },
     SpeedStep { dir: i64 },
     ToggleMute { track: u64 },
@@ -49,6 +61,10 @@ pub struct App {
     open: bool = false
     origin: i64 = 0
     playing: bool = false
+    lib_cat: u64 = 0
+    notation: u64 = 0
+    kbm_choice: u64 = 0
+    fx_preset: u64 = 0
 }
 
 // ---- colours (warm dark panel with the red Darumaz accent) -----------------
@@ -74,37 +90,85 @@ fn filled_steps(count: u64, step: f64) -> Vec<f64> {
     out
 }
 
-/// Built-in scales from the historical tuning notes and the Sevish tunings
-/// pack (Porcupine[7], 10 ED3, 10 EDphi) found with the attached session.
-pub fn tuning_presets() -> Vec<darumaz.tuning.Tuning> {
-    let out = Vec.new<darumaz.tuning.Tuning>()
-    let just: Vec<f64> = [0.0, 203.910, 386.314, 498.045, 701.955, 884.359, 1088.269]
-    out.push(darumaz.tuning.scale("Just major", 1200.0, darumaz.tuning.C0_HZ, just))
-    let meantone: Vec<f64> = [0.0, 193.157, 386.314, 503.422, 696.578, 889.735, 1082.892]
-    out.push(darumaz.tuning.scale("Quarter-comma meantone", 1200.0, darumaz.tuning.C0_HZ, meantone))
-    out.push(darumaz.tuning.scale("Bohlen-Pierce 13-ED3", 1901.955, darumaz.tuning.C0_HZ, filled_steps(13, 1901.955 / 13.0)))
-    let porcupine: Vec<f64> = [0.0, 163.63636, 327.27273, 490.90909, 709.09091, 872.72727, 1036.36364]
-    out.push(darumaz.tuning.scale("Sevish: Porcupine[7] 22 TET", 1200.0, darumaz.tuning.C0_HZ, porcupine))
-    out.push(darumaz.tuning.scale("Sevish: 10 ED3", 1901.955, darumaz.tuning.C0_HZ, filled_steps(10, 190.1955)))
-    out.push(darumaz.tuning.scale("Sevish: 10 EDphi", 833.0903, darumaz.tuning.C0_HZ, filled_steps(10, 833.0903 / 10.0)))
-    out
+/// The tuning library category chips: 0-4 are the Sevish Tunings Pack
+/// groups (all, Eikosany, No Octaves, Regular Temperaments, World Scales),
+/// 5 is the historic systems, 6 the maqamat and 7 the EDO presets.
+pub fn lib_cat_count() -> u64 {
+    8
+}
+
+pub fn cat_label(i: u64) -> str {
+    if i == 0 { "All" }
+    else if i == 1 { "Eikosany" }
+    else if i == 2 { "No Octaves" }
+    else if i == 3 { "Regular" }
+    else if i == 4 { "World" }
+    else if i == 5 { "Historic" }
+    else if i == 6 { "Maqamat" }
+    else { "EDO" }
+}
+
+/// The Sevish scales in one library category (0 = all 90).
+pub fn sevish_by_cat(cat: u64) -> Vec<darumaz.sevish.Entry> {
+    if cat == 1 {
+        darumaz.sevish.in_category("Eikosany")
+    } else if cat == 2 {
+        darumaz.sevish.in_category("No Octaves")
+    } else if cat == 3 {
+        darumaz.sevish.in_category("Regular Temperaments")
+    } else if cat == 4 {
+        darumaz.sevish.in_category("World Scales")
+    } else {
+        darumaz.sevish.entries()
+    }
+}
+
+/// A notation id by index (0..=20), or "names" out of range.
+pub fn notation_id(i: u64) -> str {
+    let all = darumaz.notations.notations()
+    if i < all.len() {
+        return (all.get_cloned(i) ?? all[0].clone()).id
+    }
+    "names"
+}
+
+pub fn notation_label(i: u64) -> str {
+    let all = darumaz.notations.notations()
+    if i < all.len() {
+        return (all.get_cloned(i) ?? all[0].clone()).label
+    }
+    "Names"
+}
+
+/// A degree written in the chosen notation.
+pub fn degree_label(t: darumaz.tuning.Tuning, degree: i64, notation: str) -> str {
+    if notation == "names" {
+        darumaz.tuning.note_name(t, degree)
+    } else {
+        darumaz.notations.note_label(t, degree, notation)
+    }
 }
 
 /// One-line label for a tracker cell.
-pub fn cell_label(t: darumaz.tuning.Tuning, c: darumaz.song.Cell) -> str {
+pub fn cell_label_with(t: darumaz.tuning.Tuning, c: darumaz.song.Cell, notation: str) -> str {
     if c.note is .Some(n) {
         if n < 0.0 {
             return if n == -1.0 { "OFF" } else { "CUT" }
         }
-        let name = darumaz.tuning.note_name(t, n.to_i64())
+        let name = degree_label(t, n.to_i64(), notation)
+        let fx_suffix = if c.fx is .Some(f) { " ${darumaz.song.fx_text(f)}" } else { "" }
         if c.chord.len() > 0 {
-            "$name +${c.chord.len()}"
+            "$name$fx_suffix +${c.chord.len()}"
         } else {
-            name
+            "$name$fx_suffix"
         }
     } else {
         "..."
     }
+}
+
+pub fn cell_label(t: darumaz.tuning.Tuning, c: darumaz.song.Cell) -> str {
+    cell_label_with(t, c, "names")
 }
 
 pub fn cell_at(s: darumaz.song.Song, p: u64, row: u64, track: u64) -> darumaz.song.Cell {
@@ -174,6 +238,10 @@ fn new_app() -> App needs { std.sys.Env } {
         open: false,
         origin: root,
         playing: false,
+        lib_cat: 0,
+        notation: 0,
+        kbm_choice: 0,
+        fx_preset: 0,
     }
 }
 
@@ -288,7 +356,8 @@ fn draw_tracker(s: App, mut v: ui.View<Msg>) {
     let pat = pats.get_cloned(pi) ?? pats[0].clone()
     let tracks = s.song.tracks.clone()
     let tune = s.song.tuning.clone()
-    let cur_label = cell_label(tune, cell_at(s.song, pi, s.row, s.track))
+    let notation = notation_id(s.notation)
+    let cur_label = cell_label_with(tune, cell_at(s.song, pi, s.row, s.track), notation.clone())
 
     let cell_st = v.style(ui.Style {
         bg: .Some(c_panel())
@@ -350,6 +419,29 @@ fn draw_tracker(s: App, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "note_up", "Note +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .NoteStep { dir: 1 })
             ui.kit.button(mut v, "clear", "Clear", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .ClearCell)
         })
+        v.row("pat_ops", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            ui.kit.button(mut v, "pat_new", "New pattern", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .AddPattern)
+            ui.kit.button(mut v, "pat_dup", "Duplicate", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .DupPattern)
+            ui.kit.button(mut v, "rows_dn", "Rows -4", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .RowsStep { dir: -4 })
+            ui.kit.button(mut v, "rows_up", "Rows +4", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .RowsStep { dir: 4 })
+            ui.kit.button(mut v, "ord_add", "Add to order", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .OrderAdd)
+            ui.kit.button(mut v, "ord_drop", "Drop slot", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .OrderRemove)
+            v.spacer("sp3", .Fill, .Hug)
+            v.label_styled(if s.fx_preset == 0 { "FX none".clone() } else { "FX ${darumaz.song.fx_preset_name(s.fx_preset)}" }, head_st)
+            ui.kit.button(mut v, "fx_dn", "FX -", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .FxCycle { dir: -1 })
+            ui.kit.button(mut v, "fx_up", "FX +", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .FxCycle { dir: 1 })
+        })
+        v.row("order_row", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+            v.label_styled("Order:", head_st)
+            let order = darumaz.song.play_order(s.song)
+            for i in 0..order.len() {
+                let p = order.get_cloned(i) ?? 0
+                let pname = if p < pats.len() { (pats.get_cloned(p) ?? pats[0].clone()).name.clone() } else { "?".clone() }
+                let sel = p == pi
+                let okind: ui.kit.ButtonKind = if sel { .Primary } else { .Ghost }
+                ui.kit.button(mut v, "slot$i", "${i + 1}:$pname", ui.kit.ButtonStyle { kind: okind, size: .Sm }, .Dark, .OrderPick { i: i })
+            }
+        })
         v.scroll("grid", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }, |mut v| {
             for r in 0..pat.lines {
                 let cells = if r < pat.rows.len() {
@@ -363,7 +455,7 @@ fn draw_tracker(s: App, mut v: ui.View<Msg>) {
                     v.text_box("num", row_lbl, .Fixed { pt: 34.0 }, .Hug, info_st)
                     for c in 0..tracks.len() {
                         let cell = cells.get_cloned(c) ?? darumaz.song.empty_cell()
-                        let lbl = cell_label(tune, cell)
+                        let lbl = cell_label_with(tune, cell, notation.clone())
                         let st = if r == s.row && c == s.track { sel_st } else { cell_st }
                         v.button_box("c$c", lbl, .Fill, .Fixed { pt: 30.0 }, st, .SelectCell { row: r, track: c })
                     }
@@ -381,9 +473,10 @@ fn draw_chordomat(s: App, mut v: ui.View<Msg>) {
     let si = if s.shape < shapes.len() { s.shape } else { 0 }
     let shape = shapes.get_cloned(si) ?? shapes[0].clone()
     let tune = s.song.tuning.clone()
+    let notation = notation_id(s.notation)
     let read = darumaz.chords.readout(tune, shape, s.root)
     let degrees = darumaz.chords.voiced_degrees(tune, s.root, shape, s.inversion, s.open)
-    let root_name = darumaz.tuning.note_name(tune, s.root)
+    let root_name = degree_label(tune, s.root, notation.clone())
 
     let voiced_text = ""
     let vi: u64 = 0
@@ -391,7 +484,7 @@ fn draw_chordomat(s: App, mut v: ui.View<Msg>) {
         if vi > 0 {
             voiced_text.push("  ")
         }
-        voiced_text.push(darumaz.tuning.note_name(tune, degrees.get_cloned(vi) ?? 0))
+        voiced_text.push(degree_label(tune, degrees.get_cloned(vi) ?? 0, notation.clone()))
         vi += 1
     }
     let spread = if s.open { "open" } else { "close" }
@@ -423,7 +516,7 @@ fn draw_chordomat(s: App, mut v: ui.View<Msg>) {
                     let sh_name = sh.name.clone()
                     let kind: ui.kit.ButtonKind = if i == si { .Primary } else { .Secondary }
                     let label = if i == si { "● $sh_name" } else { sh_name }
-                    ui.kit.button(mut v, "shape", label, ui.kit.ButtonStyle { kind: kind, size: .Sm }, .Dark, .ShapePick { i: i })
+                    ui.kit.button(mut v, "shape$i", label, ui.kit.ButtonStyle { kind: kind, size: .Sm }, .Dark, .ShapePick { i: i })
                 }
             })
         })
@@ -459,8 +552,9 @@ fn draw_chordomat(s: App, mut v: ui.View<Msg>) {
 
 fn draw_snail(s: App, mut v: ui.View<Msg>) {
     let tune = s.song.tuning.clone()
+    let notation = notation_id(s.notation)
     let keys = darumaz.chords.spiral_keys(tune, s.origin)
-    let origin_name = darumaz.tuning.note_name(tune, s.origin)
+    let origin_name = degree_label(tune, s.origin, notation.clone())
 
     let info_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(c_ink()) })
     let body_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(c_muted()) })
@@ -511,7 +605,7 @@ fn draw_snail(s: App, mut v: ui.View<Msg>) {
                         if idx < keys.len() {
                             let k = keys.get_cloned(idx) ?? keys[0]
                             let degree = k.degree
-                            let base = darumaz.tuning.note_name(tune, degree)
+                            let base = degree_label(tune, degree, notation.clone())
                             let label = if k.turn { "$base*" } else { base }
                             let st = if degree == s.root {
                                 key_sel
@@ -531,7 +625,6 @@ fn draw_snail(s: App, mut v: ui.View<Msg>) {
 
 fn draw_tuning(s: App, mut v: ui.View<Msg>) {
     let tune = s.song.tuning.clone()
-    let presets = tuning_presets()
     let is_edo = darumaz.tuning.is_edo(tune)
     let step = darumaz.tuning.step_cents(tune)
     let period = darumaz.tuning.fixed(tune.period_cents, 1)
@@ -539,6 +632,13 @@ fn draw_tuning(s: App, mut v: ui.View<Msg>) {
     let a4 = darumaz.tuning.fixed(darumaz.tuning.hz_of(tune, 4.75 * tune.divisions.to_f64()), 2)
     let kind = if is_edo { "equal division" } else { "unequal scale" }
     let summary = "${tune.name} · $kind · $period cents per period · ${tune.divisions} keys per period · step $step_text cents · A4 ≈ $a4 Hz"
+    let kbm_line = if tune.kbm is .Some(k) {
+        "Keyboard map: ${darumaz.tuning.kbm_summary(k)}"
+    } else {
+        "Keyboard map: none"
+    }
+    let notation = notation_id(s.notation)
+    let notation_name = notation_label(s.notation)
 
     let panel_st = v.style(ui.Style {
         bg: .Some(c_panel())
@@ -552,60 +652,127 @@ fn draw_tuning(s: App, mut v: ui.View<Msg>) {
     let section_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(c_muted()) })
     let mono_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(c_ink()) })
 
-    v.col("tuning", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
-        v.col("summary", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: panel_st }, |mut v| {
-            v.label_styled("Tuning", section_st)
-            v.label_styled(summary, mono_st)
-        })
-        v.row("edo_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
-            v.label_styled("Equal divisions:", section_st)
-            ui.kit.button(mut v, "e12", "12", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 12 })
-            ui.kit.button(mut v, "e19", "19", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 19 })
-            ui.kit.button(mut v, "e22", "22", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 22 })
-            ui.kit.button(mut v, "e24", "24", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 24 })
-            ui.kit.button(mut v, "e31", "31", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 31 })
-            ui.kit.button(mut v, "e41", "41", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 41 })
-            ui.kit.button(mut v, "e53", "53", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 53 })
-            ui.kit.button(mut v, "e64", "64", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 64 })
-            v.spacer("sp", .Fill, .Hug)
-            ui.kit.button(mut v, "ed_m8", "-8", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EdoStep { dir: -8 })
-            ui.kit.button(mut v, "ed_m1", "-1", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EdoStep { dir: -1 })
-            ui.kit.button(mut v, "ed_p1", "+1", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EdoStep { dir: 1 })
-            ui.kit.button(mut v, "ed_p8", "+8", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EdoStep { dir: 8 })
-        })
-        v.label_styled("Scales (history and the Sevish tunings pack):", section_st)
-        v.col("presets", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }, |mut v| {
-            for i in 0..presets.len() {
-                let p = presets.get_cloned(i) ?? presets[0].clone()
-                let pname = p.name.clone()
-                let pstep = darumaz.tuning.fixed(darumaz.tuning.step_cents(p), 2)
-                let pp = darumaz.tuning.fixed(p.period_cents, 1)
-                let pkind: ui.kit.ButtonKind = if pname == tune.name { .Primary } else { .Secondary }
-                let label = "$pname  ·  ${p.divisions} notes  ·  $pp cents  ·  step $pstep cents"
-                ui.kit.button(mut v, "preset", label, ui.kit.ButtonStyle { kind: pkind, size: .Sm }, .Dark, .ScalePick { i: i })
-            }
-        })
-        let shown = if tune.divisions < 24 { tune.divisions } else { 24 }
-        let names_label = if tune.divisions > 24 {
-            "First 24 note names and cents in this tuning (${tune.divisions} keys per period)"
-        } else {
-            "Note names and cents in this tuning"
-        }
-        v.label_styled(names_label, section_st)
-        let nrows = (shown + 5) / 6
-        v.col("degrees", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
-            for r in 0..nrows {
-                v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
-                    for c in 0..6 {
-                        let idx = r * 6 + c
-                        if idx < shown {
-                            let nm = darumaz.tuning.note_name(tune, idx.to_i64())
-                            let ct = darumaz.tuning.fixed(darumaz.tuning.cents_of(tune, idx.to_f64()), 1)
-                            v.label_styled("$nm ${ct}c", mono_st)
-                        }
+    v.row("tuning", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, |mut v| {
+        v.col("library", ui.Box { w: .Fixed { pt: 380.0 }, h: .Fill, gap: 5.0 }, |mut v| {
+            v.label_styled("Tuning library · 127 tunings (22 EDO, 7 historic, 8 maqamat, 90 Sevish)", section_st)
+            v.row("cats1", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                for i in 0..5 {
+                    let ckind: ui.kit.ButtonKind = if i == s.lib_cat { .Primary } else { .Secondary }
+                    ui.kit.button(mut v, "lc$i", cat_label(i), ui.kit.ButtonStyle { kind: ckind, size: .Sm }, .Dark, .LibCat { i: i })
+                }
+            })
+            v.row("cats2", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                for i in 5..8 {
+                    let ckind: ui.kit.ButtonKind = if i == s.lib_cat { .Primary } else { .Secondary }
+                    ui.kit.button(mut v, "lc$i", cat_label(i), ui.kit.ButtonStyle { kind: ckind, size: .Sm }, .Dark, .LibCat { i: i })
+                }
+            })
+            v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
+                if s.lib_cat < 5 {
+                    let list = sevish_by_cat(s.lib_cat)
+                    for i in 0..list.len() {
+                        let e = list.get_cloned(i) ?? list[0].clone()
+                        let cur = e.name == tune.name
+                        let kind_btn: ui.kit.ButtonKind = if cur { .Primary } else { .Secondary }
+                        let mark = if cur { "● " } else { "" }
+                        let label = "$mark${e.name}  ·  ${e.notes} notes  ·  ${darumaz.tuning.fixed(e.period_cents, 1)}c"
+                        ui.kit.button(mut v, "lib$i", label, ui.kit.ButtonStyle { kind: kind_btn, size: .Sm }, .Dark, .SevishPick { i: i })
                     }
-                })
-            }
+                } else if s.lib_cat == 5 {
+                    let list = darumaz.notations.system_tunings()
+                    for i in 0..list.len() {
+                        let item = list.get_cloned(i) ?? list[0].clone()
+                        let cur = item.tuning.name == tune.name
+                        let kind_btn: ui.kit.ButtonKind = if cur { .Primary } else { .Secondary }
+                        let mark = if cur { "● " } else { "" }
+                        let pp = darumaz.tuning.fixed(item.tuning.period_cents, 1)
+                        let label = "$mark${item.tuning.name}  ·  ${item.tuning.divisions} notes  ·  $pp c"
+                        ui.kit.button(mut v, "lib$i", label, ui.kit.ButtonStyle { kind: kind_btn, size: .Sm }, .Dark, .SystemPick { i: i })
+                    }
+                } else if s.lib_cat == 6 {
+                    let list = darumaz.notations.maqam_tunings()
+                    for i in 0..list.len() {
+                        let item = list.get_cloned(i) ?? list[0].clone()
+                        let cur = item.tuning.name == tune.name
+                        let kind_btn: ui.kit.ButtonKind = if cur { .Primary } else { .Secondary }
+                        let mark = if cur { "● " } else { "" }
+                        ui.kit.button(mut v, "lib$i", "$mark${item.tuning.name}  ·  7 notes · 24-EDO", ui.kit.ButtonStyle { kind: kind_btn, size: .Sm }, .Dark, .MaqamPick { i: i })
+                    }
+                } else {
+                    let list = darumaz.notations.edo_presets()
+                    for i in 0..list.len() {
+                        let n = list.get_cloned(i) ?? 12
+                        let cur = is_edo && n == tune.divisions
+                        let kind_btn: ui.kit.ButtonKind = if cur { .Primary } else { .Secondary }
+                        let mark = if cur { "● " } else { "" }
+                        ui.kit.button(mut v, "lib$i", "$mark${n}-EDO", ui.kit.ButtonStyle { kind: kind_btn, size: .Sm }, .Dark, .EdoPick { n: n })
+                    }
+                }
+            })
+        })
+        v.col("detail", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+            v.col("summary", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: panel_st }, |mut v| {
+                v.label_styled("Tuning", section_st)
+                v.label_styled(summary, mono_st)
+                v.label_styled(kbm_line, mono_st)
+            })
+            v.row("edo_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                v.label_styled("Equal divisions:", section_st)
+                ui.kit.button(mut v, "e12", "12", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 12 })
+                ui.kit.button(mut v, "e19", "19", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 19 })
+                ui.kit.button(mut v, "e22", "22", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 22 })
+                ui.kit.button(mut v, "e31", "31", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 31 })
+                ui.kit.button(mut v, "e41", "41", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 41 })
+                ui.kit.button(mut v, "e53", "53", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 53 })
+                ui.kit.button(mut v, "e64", "64", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .EdoPick { n: 64 })
+                v.spacer("sp", .Fill, .Hug)
+                ui.kit.button(mut v, "ed_m8", "-8", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EdoStep { dir: -8 })
+                ui.kit.button(mut v, "ed_m1", "-1", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EdoStep { dir: -1 })
+                ui.kit.button(mut v, "ed_p1", "+1", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EdoStep { dir: 1 })
+                ui.kit.button(mut v, "ed_p8", "+8", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .EdoStep { dir: 8 })
+            })
+            v.row("kbm_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                v.label_styled("Keyboard map:", section_st)
+                let map_name = if tune.kbm is .Some(k) { k.name.clone() } else { "none".clone() }
+                v.label_styled(map_name, mono_st)
+                v.spacer("sp", .Fill, .Hug)
+                ui.kit.button(mut v, "kbm_prev", "Prev map", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .KbmStep { dir: -1 })
+                ui.kit.button(mut v, "kbm_next", "Next map", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, .KbmStep { dir: 1 })
+            })
+            v.col("notation_panel", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: panel_st }, |mut v| {
+                let all_n = darumaz.notations.notations()
+                v.label_styled("Notation: $notation_name (${s.notation + 1} of ${all_n.len()}) · used in every note column", section_st)
+                let nrows = (all_n.len() + 6) / 7
+                for r in 0..nrows {
+                    v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                        for c in 0..7 {
+                            let idx = r * 7 + c
+                            if idx < all_n.len() {
+                                let item = all_n.get_cloned(idx) ?? all_n[0].clone()
+                                let nkind: ui.kit.ButtonKind = if idx == s.notation { .Primary } else { .Secondary }
+                                ui.kit.button(mut v, "not$idx", item.label.clone(), ui.kit.ButtonStyle { kind: nkind, size: .Sm }, .Dark, .NotationPick { i: idx })
+                            }
+                        }
+                    })
+                }
+            })
+            v.label_styled("Notes in this tuning (${tune.divisions} per period), in $notation_name:", section_st)
+            v.scroll("degrees", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
+                let cols: u64 = 4
+                let nrows = (tune.divisions + cols - 1) / cols
+                for r in 0..nrows {
+                    v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+                        for c in 0..cols {
+                            let idx = r * cols + c
+                            if idx < tune.divisions {
+                                let nm = degree_label(tune, idx.to_i64(), notation.clone())
+                                let ct = darumaz.tuning.fixed(darumaz.tuning.cents_of(tune, idx.to_f64()), 1)
+                                v.text_box("deg$idx", "$nm  ${ct}c", .Fill, .Hug, mono_st)
+                            }
+                        }
+                    })
+                }
+            })
         })
     })
 }
@@ -758,6 +925,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                 vol: cell.vol
                 len: cell.len
                 at: cell.at
+                fx: cell.fx.clone()
             }
             s.song = set_cell(s.song, s.pattern, s.row, s.track, next)
             let tune = s.song.tuning.clone()
@@ -766,6 +934,58 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
         .ClearCell => {
             s.song = set_cell(s.song, s.pattern, s.row, s.track, darumaz.song.empty_cell())
             s.status = "Cleared row ${s.row + 1}, track ${s.track + 1}."
+        }
+        .AddPattern => {
+            s.song = darumaz.song.add_pattern(s.song)
+            s.pattern = s.song.patterns.len() - 1
+            s.row = 0
+            let pat = s.song.patterns.get_cloned(s.pattern) ?? s.song.patterns[0].clone()
+            s.status = "New pattern ${s.pattern + 1}: ${pat.name} · ${pat.lines} rows"
+        }
+        .DupPattern => {
+            let before = s.song.patterns.len()
+            s.song = darumaz.song.duplicate_pattern(s.song, s.pattern)
+            if s.song.patterns.len() > before {
+                s.pattern = s.song.patterns.len() - 1
+            }
+            s.row = 0
+            let pat = s.song.patterns.get_cloned(s.pattern) ?? s.song.patterns[0].clone()
+            s.status = "Duplicated to pattern ${s.pattern + 1}: ${pat.name}"
+        }
+        .RowsStep { dir } => {
+            s.song = darumaz.song.pattern_resize(s.song, s.pattern, dir)
+            let pat = s.song.patterns.get_cloned(s.pattern) ?? s.song.patterns[0].clone()
+            if s.row >= pat.lines {
+                s.row = pat.lines - 1
+            }
+            s.status = "Pattern ${s.pattern + 1}: ${pat.lines} rows"
+        }
+        .OrderAdd => {
+            s.song = darumaz.song.order_append(s.song, s.pattern)
+            s.status = "Order now ${s.song.order.len()} slots (${darumaz.tuning.fixed(darumaz.song.order_seconds(s.song), 2)} s)"
+        }
+        .OrderRemove => {
+            s.song = darumaz.song.order_remove_last(s.song)
+            s.status = "Order now ${s.song.order.len()} slots (${darumaz.tuning.fixed(darumaz.song.order_seconds(s.song), 2)} s)"
+        }
+        .OrderPick { i } => {
+            let order = darumaz.song.play_order(s.song)
+            if i < order.len() {
+                s.pattern = order.get_cloned(i) ?? 0
+                s.row = 0
+                s.status = "Order slot ${i + 1}: pattern ${s.pattern + 1}"
+            }
+        }
+        .FxCycle { dir } => {
+            let n = darumaz.song.fx_preset_count().to_i64()
+            let raw = (s.fx_preset.to_i64() + dir) % n
+            let next = if raw < 0 { raw + n } else { raw }
+            s.fx_preset = next.to_u64()
+            let cell = cell_at(s.song, s.pattern, s.row, s.track)
+            let next_cell = darumaz.song.cell_with_fx(cell, darumaz.song.fx_preset(s.fx_preset))
+            s.song = set_cell(s.song, s.pattern, s.row, s.track, next_cell)
+            let tune = s.song.tuning.clone()
+            s.status = "Effect at row ${s.row + 1}, track ${s.track + 1}: ${darumaz.song.fx_preset_name(s.fx_preset)} · ${cell_label(tune, next_cell)}"
         }
         .ShapePick { i } => {
             let list = darumaz.chords.shapes()
@@ -836,6 +1056,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.song.tuning = darumaz.tuning.edo(clamped.to_u64())
             s.root = 4 * clamped
             s.origin = s.root
+            s.kbm_choice = 0
             let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(s.song.tuning), 3)
             s.status = "Tuning: ${s.song.tuning.name} · $stp cents per step"
         }
@@ -844,18 +1065,78 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.song.tuning = darumaz.tuning.edo(clamped)
             s.root = 4 * clamped.to_i64()
             s.origin = s.root
+            s.kbm_choice = 0
             let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(s.song.tuning), 3)
             s.status = "Tuning: ${s.song.tuning.name} · $stp cents per step"
         }
-        .ScalePick { i } => {
-            let list = tuning_presets()
+        .LibCat { i } => {
+            s.lib_cat = if i < lib_cat_count() { i } else { 0 }
+            s.status = "Tuning library: ${cat_label(s.lib_cat)}"
+        }
+        .NotationPick { i } => {
+            if i < darumaz.notations.notations().len() {
+                s.notation = i
+                s.status = "Notation: ${notation_label(i)} (used in every note column)"
+            }
+        }
+        .SevishPick { i } => {
+            let list = sevish_by_cat(s.lib_cat)
             if i < list.len() {
-                let preset = list.get_cloned(i) ?? list[0].clone()
-                s.song.tuning = preset.clone()
-                s.root = 4 * preset.divisions.to_i64()
+                let e = list.get_cloned(i) ?? list[0].clone()
+                if darumaz.sevish.tuning_of(e.clone()) is .Some(t) {
+                    s.song.tuning = t
+                    s.root = 4 * s.song.tuning.divisions.to_i64()
+                    s.origin = s.root
+                    s.kbm_choice = 0
+                    s.status = "Sevish ${e.category}: ${e.name} · ${e.notes} notes · ${e.file_name}"
+                }
+            }
+        }
+        .SystemPick { i } => {
+            let list = darumaz.notations.system_tunings()
+            if i < list.len() {
+                let item = list.get_cloned(i) ?? list[0].clone()
+                s.song.tuning = item.tuning.clone()
+                s.root = 4 * item.tuning.divisions.to_i64()
                 s.origin = s.root
-                let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(preset), 3)
-                s.status = "Tuning: ${preset.name} · $stp cents per step"
+                s.kbm_choice = 0
+                let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(item.tuning), 3)
+                s.status = "Historic tuning: ${item.tuning.name} · $stp cents per step"
+            }
+        }
+        .MaqamPick { i } => {
+            let list = darumaz.notations.maqam_tunings()
+            if i < list.len() {
+                let item = list.get_cloned(i) ?? list[0].clone()
+                s.song.tuning = item.tuning.clone()
+                s.root = 4 * item.tuning.divisions.to_i64()
+                s.origin = s.root
+                s.kbm_choice = 0
+                let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(item.tuning), 3)
+                s.status = "Maqam: ${item.tuning.name} · $stp cents per step"
+            }
+        }
+        .KbmStep { dir } => {
+            let maps = darumaz.sevish.kbms()
+            let total = maps.len().to_i64() + 1
+            let cur = s.kbm_choice.to_i64()
+            let raw = (cur + dir) % total
+            let next = if raw < 0 { raw + total } else { raw }
+            s.kbm_choice = next.to_u64()
+            let base = s.song.tuning.clone()
+            base.kbm = .None
+            let applied = false
+            if s.kbm_choice > 0 {
+                let k = maps.get_cloned(s.kbm_choice - 1) ?? maps[0].clone()
+                if darumaz.tuning.parse_kbm(k.text.clone(), k.file_name.clone()) is .Some(parsed) {
+                    s.song.tuning = darumaz.tuning.with_kbm(base, parsed)
+                    applied = true
+                    s.status = "Keyboard map: ${k.name}"
+                }
+            }
+            if !applied {
+                s.song.tuning = base
+                s.status = "Keyboard map: none"
             }
         }
         .BpmStep { dir } => {
@@ -893,27 +1174,44 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
 
 // ---- tests -----------------------------------------------------------------
 
-test "tuning presets carry history and sevish scales" {
-    let ps = tuning_presets()
-    assert ps.len() == 6
-    assert ps[0].name == "Just major"
-    assert ps[2].name == "Bohlen-Pierce 13-ED3"
-    assert ps[2].period_cents == 1901.955
-    assert ps[3].name == "Sevish: Porcupine[7] 22 TET"
-    assert ps[3].divisions == 7
-    assert ps[4].divisions == 10
-    assert ps[5].name == "Sevish: 10 EDphi"
+test "tuning library covers edo, history, maqam and all sevish" {
+    assert lib_cat_count() == 8
+    assert cat_label(0) == "All"
+    assert cat_label(6) == "Maqamat"
+    assert sevish_by_cat(0).len() == 90
+    assert sevish_by_cat(1).len() == 21
+    assert sevish_by_cat(2).len() == 22
+    assert sevish_by_cat(3).len() == 21
+    assert sevish_by_cat(4).len() == 26
+    assert darumaz.notations.system_tunings().len() == 7
+    assert darumaz.notations.maqam_tunings().len() == 8
+    assert darumaz.notations.edo_presets().len() == 22
+    assert 90u64 + 7 + 8 + 22 == 127
+    assert notation_id(0) == "names"
+    assert notation_id(20) == "jianpu"
+    assert notation_label(1) == "Glyphs"
+    assert notation_label(99) == "Names"
+}
+
+test "cell labels follow the chosen notation" {
+    let t = darumaz.tuning.edo(12)
+    let c = darumaz.song.Cell { note: .Some(48.0), chord: Vec.new<f64>(), inst: .None, vol: .None, len: .None, at: .None, fx: .None }
+    assert cell_label(t, c) == "C-4"
+    assert cell_label_with(t, c, "jianpu") == "1/4"
+    assert cell_label_with(t, c, "sargam") == "Sa4"
+    assert cell_label_with(t, c, "glyph") == "\u{2801}4"
+    assert degree_label(t, 48, "trigram") == "\u{2630}\u{2630}4"
 }
 
 test "cell label names notes, chords and markers" {
     let t = darumaz.tuning.edo(12)
     let c = darumaz.song.empty_cell()
     assert cell_label(t, c) == "..."
-    let off = darumaz.song.Cell { note: .Some(-1.0), chord: Vec.new<f64>(), inst: .None, vol: .None, len: .None, at: .None }
+    let off = darumaz.song.Cell { note: .Some(-1.0), chord: Vec.new<f64>(), inst: .None, vol: .None, len: .None, at: .None, fx: .None }
     assert cell_label(t, off) == "OFF"
-    let cut = darumaz.song.Cell { note: .Some(-2.0), chord: Vec.new<f64>(), inst: .None, vol: .None, len: .None, at: .None }
+    let cut = darumaz.song.Cell { note: .Some(-2.0), chord: Vec.new<f64>(), inst: .None, vol: .None, len: .None, at: .None, fx: .None }
     assert cell_label(t, cut) == "CUT"
-    let chord = darumaz.song.Cell { note: .Some(48.0), chord: [52.0, 55.0], inst: .None, vol: .None, len: .None, at: .None }
+    let chord = darumaz.song.Cell { note: .Some(48.0), chord: [52.0, 55.0], inst: .None, vol: .None, len: .None, at: .None, fx: .None }
     assert cell_label(t, chord) == "C-4 +2"
 }
 
