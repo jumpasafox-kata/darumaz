@@ -13,8 +13,9 @@ main Daruma app (TypeScript, Tauri and a Rust audio host):
 - **Tuning engine**: 1..64 EDO, historical scales (Just major, Quarter-comma
   meantone, Bohlen–Pierce 13-ED3) and scales from Sevish's tunings pack
   (Porcupine[7] 22 TET, 10 ED3, 10 EDphi).
-- **Chordomat**: 17 chord shapes, spelling, inversions, open spread, note
-  lengths and readouts.
+- **Chordomat**: 17 chord shapes, spelling, inversions, open spread and
+  readouts; the window writes chords at quarter-note length and the CLI takes
+  `--length` for other lengths.
 - **Snail Keys**: the three-lap key set for the current tuning, with dark keys,
   period markers and origin stepping.
 - **Tracker**: pattern stepping, BPM and speed, track mute and solo, a row grid
@@ -31,7 +32,7 @@ The window is 1120 × 780 and has four tabs:
 - **Tracker**: pattern grid and cell editor.
 - **Chordomat**: shape picker, root, inversion, open voicing, note spelling and
   mood readout, and a button that writes the voiced chord into the selected
-  cell.
+  cell at a quarter-note length.
 - **Snail Keys**: three laps of keys in spiral order, drawn as a grid. Red keys
   are the dark keys; `*` marks a new period. Click a key to set the Chordomat
   root, or use the origin buttons.
@@ -125,6 +126,7 @@ bundle is ad-hoc signed for local use.
 - `blood/song.blood`: `.drmi` model, demo song, file conversion.
 - `blood/render.blood`: WAV renderer and synthesis.
 - `blood/package.blood`, `blood/package.lock`: Blood package manifest and lock.
+- `blood/darumaz.ico`: Windows executable icon named by `blood/package.blood`.
 - `assets/Darumaz.icns`, `assets/Darumaz.ico`: the red Darumaz icon, copied from
   the main Daruma repository's `brand/DarumaBlood.*` art.
 - `install.sh`: macOS app and CLI installer.

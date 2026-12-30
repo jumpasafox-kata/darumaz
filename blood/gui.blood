@@ -48,7 +48,6 @@ pub struct App {
     inversion: i64 = 0
     open: bool = false
     origin: i64 = 0
-    scale_preset: u64 = 0
     playing: bool = false
 }
 
@@ -174,7 +173,6 @@ fn new_app() -> App needs { std.sys.Env } {
         inversion: 0,
         open: false,
         origin: root,
-        scale_preset: 999,
         playing: false,
     }
 }
@@ -229,8 +227,15 @@ fn play_wav(path: str) -> bool needs { std.sys.Process } {
 fn stop_wav(path: str) needs { std.sys.Process } {
     let cmd = std.sys.command("/usr/bin/pkill")
     cmd.args.push("-f")
-    cmd.args.push(path.clone())
+    cmd.args.push("/usr/bin/afplay ${path}")
     let _ = process_ok(cmd)
+}
+
+fn playback_running(path: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/pgrep")
+    cmd.args.push("-f")
+    cmd.args.push("/usr/bin/afplay ${path}")
+    process_ok(cmd)
 }
 
 // ---- drawing ---------------------------------------------------------------
@@ -646,6 +651,7 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.open = false
             s.root = 4 * s.song.tuning.divisions.to_i64()
             s.origin = s.root
+            stop_wav(s.wav_path.clone())
             s.playing = false
             s.status = "New 31-EDO demo. Select a cell, write a chord, or press Play."
         }
@@ -661,9 +667,11 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
                 s.open = false
                 s.root = 4 * s.song.tuning.divisions.to_i64()
                 s.origin = s.root
+                stop_wav(s.wav_path.clone())
+                s.playing = false
                 s.status = "Opened ${s.path} (${s.song.title}, ${s.song.tuning.name})"
             } else {
-                s.status = "No project at ${s.path} yet. Press Save to write one there."
+                s.status = "Could not open ${s.path}. Press Save to write a new project there."
             }
         }
         .Save => {
@@ -682,6 +690,8 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             }
         }
         .Play => {
+            stop_wav(s.wav_path.clone())
+            s.playing = false
             if render_wav_file(s) {
                 if play_wav(s.wav_path.clone()) {
                     s.playing = true
@@ -694,9 +704,10 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             }
         }
         .Stop => {
+            let was_playing = s.playing || playback_running(s.wav_path.clone())
             stop_wav(s.wav_path.clone())
             s.playing = false
-            s.status = "Stopped playback."
+            s.status = if was_playing { "Stopped playback." } else { "Nothing is playing." }
         }
         .SelectCell { row, track } => {
             if row < 64 {
@@ -825,7 +836,6 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.song.tuning = darumaz.tuning.edo(clamped.to_u64())
             s.root = 4 * clamped
             s.origin = s.root
-            s.scale_preset = 999
             let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(s.song.tuning), 3)
             s.status = "Tuning: ${s.song.tuning.name} · $stp cents per step"
         }
@@ -834,7 +844,6 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             s.song.tuning = darumaz.tuning.edo(clamped)
             s.root = 4 * clamped.to_i64()
             s.origin = s.root
-            s.scale_preset = 999
             let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(s.song.tuning), 3)
             s.status = "Tuning: ${s.song.tuning.name} · $stp cents per step"
         }
@@ -843,7 +852,6 @@ fn handle(mut s: App, move msg: Msg) needs { std.sys.Fs, std.sys.Process } {
             if i < list.len() {
                 let preset = list.get_cloned(i) ?? list[0].clone()
                 s.song.tuning = preset.clone()
-                s.scale_preset = i
                 s.root = 4 * preset.divisions.to_i64()
                 s.origin = s.root
                 let stp = darumaz.tuning.fixed(darumaz.tuning.step_cents(preset), 3)
