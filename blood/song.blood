@@ -1608,6 +1608,265 @@ pub fn raw_top_bool(s: Song, key: str, field: str, fallback: bool) -> bool {
     fallback
 }
 
+priv fn jstr(v: str) -> std.json.Value {
+    std.json.Value.Str { value: v.clone() }
+}
+
+/// The number of items in any top-level raw array (clips, midiLearn, patch
+/// nodes or edges).
+pub fn top_len(s: Song, key: str) -> u64 {
+    raw_len(s, key)
+}
+
+/// Read a string field from an item of any top-level raw array.
+pub fn raw_top_item_str(s: Song, key: str, i: u64, field: str, fallback: str) -> str {
+    raw_str_at(s, key, i, field, fallback)
+}
+
+/// Read a number field from an item of any top-level raw array.
+pub fn raw_top_item_number(s: Song, key: str, i: u64, field: str, fallback: f64) -> f64 {
+    raw_number_at(s, key, i, field, fallback)
+}
+
+/// A saved MIDI-learn binding as one line, or an empty string.
+pub fn midi_binding_text(s: Song, i: u64) -> str {
+    if i >= raw_len(s.clone(), "midiLearn") {
+        return ""
+    }
+    let cc = raw_number_at(s.clone(), "midiLearn", i, "cc", 0.0).to_u64()
+    let ch = raw_number_at(s.clone(), "midiLearn", i, "channel", -1.0).to_i64()
+    let target = raw_str_at(s, "midiLearn", i, "target", "")
+    let label = raw_str_at(s.clone(), "midiLearn", i, "label", "")
+    let chs = if ch < 0 { "omni".clone() } else { "ch ${ch + 1}" }
+    if label.len() > 0 { "CC $cc ($chs) → $target · $label" } else { "CC $cc ($chs) → $target" }
+}
+
+/// The number of saved MIDI-learn bindings.
+pub fn midi_count(s: Song) -> u64 {
+    raw_len(s, "midiLearn")
+}
+
+/// Number of nodes in the saved modular patch graph.
+pub fn patch_node_count(s: Song) -> u64 {
+    let root = raw_root_of(s)
+    if !root.is_object() {
+        return 0
+    }
+    let patch = jget(root, "patch")
+    if !patch.is_object() {
+        return 0
+    }
+    let nodes = jget(patch, "nodes")
+    if nodes.is_array() { nodes.len() } else { 0 }
+}
+
+/// Number of edges in the saved modular patch graph.
+pub fn patch_edge_count(s: Song) -> u64 {
+    let root = raw_root_of(s)
+    if !root.is_object() {
+        return 0
+    }
+    let patch = jget(root, "patch")
+    if !patch.is_object() {
+        return 0
+    }
+    let edges = jget(patch, "edges")
+    if edges.is_array() { edges.len() } else { 0 }
+}
+
+/// One patch node as text: id, kind and name.
+pub fn patch_node_text(s: Song, i: u64) -> str {
+    let root = raw_root_of(s)
+    if !root.is_object() {
+        return ""
+    }
+    let nodes = jget(jget(root, "patch"), "nodes")
+    if !nodes.is_array() || i >= nodes.len() {
+        return ""
+    }
+    let n = raw_item(nodes, i)
+    "${js(n.clone(), "id", "?")} · ${js(n.clone(), "kind", "?")} · ${js(n, "name", "")}"
+}
+
+/// One patch edge as text: from → to, kind and gain.
+pub fn patch_edge_text(s: Song, i: u64) -> str {
+    let root = raw_root_of(s)
+    if !root.is_object() {
+        return ""
+    }
+    let edges = jget(jget(root, "patch"), "edges")
+    if !edges.is_array() || i >= edges.len() {
+        return ""
+    }
+    let e = raw_item(edges, i)
+    let kind = js(e.clone(), "kind", "mix")
+    let gain = fclamp(jf(e.clone(), "gain", 1.0), 0.0, 1.0)
+    "${js(e.clone(), "from", "?")} → ${js(e, "to", "?")} · $kind · ${(gain * 100.0).round().to_i64()}%"
+}
+
+/// The gain of one patch edge, or 0 when the edge is missing.
+pub fn patch_edge_gain_at(s: Song, i: u64) -> f64 {
+    let root = raw_root_of(s)
+    if !root.is_object() {
+        return 0.0
+    }
+    let edges = jget(jget(root, "patch"), "edges")
+    if !edges.is_array() || i >= edges.len() {
+        return 0.0
+    }
+    let e = raw_item(edges, i)
+    fclamp(jf(e, "gain", 1.0), 0.0, 1.0)
+}
+
+/// Set one patch edge gain in the raw graph, clamped to 0..=1.
+pub fn patch_edge_gain(s: Song, i: u64, gain: f64) -> Song {
+    let out = s.clone()
+    let root = raw_root_of(out.clone())
+    if !root.is_object() {
+        return out
+    }
+    let patch = jget(root.clone(), "patch")
+    if !patch.is_object() {
+        return out
+    }
+    let edges = jget(patch.clone(), "edges")
+    if edges.is_array() && i < edges.len() {
+        let e = raw_item(edges.clone(), i)
+        if e.is_object() {
+            let e2 = jobj_set(e, "gain", std.json.Value.from_f64(fclamp(gain, 0.0, 1.0)))
+            let patch2 = jobj_set(patch, "edges", jlist_set(edges, i, e2))
+            out.raw = .Some(jobj_set(root, "patch", patch2))
+        }
+    }
+    out
+}
+
+/// Build the default modular patch graph from the mixer when the project has
+/// none. Existing graphs are kept unchanged.
+pub fn ensure_patch(s: Song) -> Song {
+    let out = ensure_raw(s)
+    let root = raw_root_of(out.clone())
+    if jget(root.clone(), "patch").is_object() {
+        return out
+    }
+    let nodes = std.buf.new<std.json.Value>()
+    let ti: u64 = 0
+    while ti < out.tracks.len() {
+        let tr = out.tracks.get_cloned(ti) ?? out.tracks[0].clone()
+        let n = jempty_object()
+        let n = jobj_set(n, "id", jstr("track:$ti"))
+        let n = jobj_set(n, "kind", jstr("track"))
+        let n = jobj_set(n, "index", std.json.Value.from_u64(ti))
+        nodes.push(jobj_set(n, "name", jstr(tr.name.clone())))
+        ti += 1
+    }
+    let ri: u64 = 0
+    while ri < out.returns.len() {
+        let r = out.returns.get_cloned(ri) ?? out.returns[0].clone()
+        let n = jempty_object()
+        let n = jobj_set(n, "id", jstr("return:$ri"))
+        let n = jobj_set(n, "kind", jstr("return"))
+        let n = jobj_set(n, "index", std.json.Value.from_u64(ri))
+        nodes.push(jobj_set(n, "name", jstr(r.name.clone())))
+        ri += 1
+    }
+    let li: u64 = 0
+    while li < audio_lane_count(out.clone()) {
+        let lv = audio_lane_view(out.clone(), li)
+        let n = jempty_object()
+        let n = jobj_set(n, "id", jstr("audio:$li"))
+        let n = jobj_set(n, "kind", jstr("audio"))
+        let n = jobj_set(n, "index", std.json.Value.from_u64(li))
+        nodes.push(jobj_set(n, "name", jstr(lv.name.clone())))
+        li += 1
+    }
+    let ii: u64 = 0
+    while ii < out.instruments.len() {
+        let ins = out.instruments.get_cloned(ii) ?? out.instruments[0].clone()
+        let n = jempty_object()
+        let n = jobj_set(n, "id", jstr("inst:$ii"))
+        let n = jobj_set(n, "kind", jstr("instrument"))
+        let n = jobj_set(n, "index", std.json.Value.from_u64(ii))
+        nodes.push(jobj_set(n, "name", jstr(ins.name.clone())))
+        ii += 1
+    }
+    let m = jempty_object()
+    let m = jobj_set(m, "id", jstr("master"))
+    let m = jobj_set(m, "kind", jstr("master"))
+    let m = jobj_set(m, "index", std.json.Value.from_u64(0))
+    nodes.push(jobj_set(m, "name", jstr("Master")))
+
+    let edges = std.buf.new<std.json.Value>()
+    let t2: u64 = 0
+    while t2 < out.tracks.len() {
+        let tr = out.tracks.get_cloned(t2) ?? out.tracks[0].clone()
+        if tr.inst is .Some(inst) {
+            let e = jempty_object()
+            let e = jobj_set(e, "from", jstr("track:$t2"))
+            let e = jobj_set(e, "to", jstr("inst:$inst"))
+            edges.push(jobj_set(e, "gain", std.json.Value.from_f64(1.0)))
+        }
+        let em = jempty_object()
+        let em = jobj_set(em, "from", jstr("track:$t2"))
+        let em = jobj_set(em, "to", jstr("master"))
+        edges.push(jobj_set(em, "gain", std.json.Value.from_f64(fclamp(tr.gain, 0.0, 1.0))))
+        let sj: u64 = 0
+        while sj < 4 && sj < out.returns.len() {
+            let g = tr.sends.get_cloned(sj) ?? 0.0
+            if g > 0.0001 {
+                let es = jempty_object()
+                let es = jobj_set(es, "from", jstr("track:$t2"))
+                let es = jobj_set(es, "to", jstr("return:$sj"))
+                edges.push(jobj_set(es, "gain", std.json.Value.from_f64(fclamp(g, 0.0, 1.0))))
+            }
+            sj += 1
+        }
+        t2 += 1
+    }
+    let l2: u64 = 0
+    while l2 < audio_lane_count(out.clone()) {
+        let lv = audio_lane_view(out.clone(), l2)
+        let e = jempty_object()
+        let e = jobj_set(e, "from", jstr("audio:$l2"))
+        let e = jobj_set(e, "to", jstr("master"))
+        edges.push(jobj_set(e, "gain", std.json.Value.from_f64(fclamp(lv.gain, 0.0, 1.0))))
+        l2 += 1
+    }
+    let r2: u64 = 0
+    while r2 < out.returns.len() {
+        let r = out.returns.get_cloned(r2) ?? out.returns[0].clone()
+        let e = jempty_object()
+        let e = jobj_set(e, "from", jstr("return:$r2"))
+        let e = jobj_set(e, "to", jstr("master"))
+        edges.push(jobj_set(e, "gain", std.json.Value.from_f64(fclamp(r.gain, 0.0, 1.0))))
+        r2 += 1
+    }
+    let i2: u64 = 0
+    while i2 < out.instruments.len() {
+        let e = jempty_object()
+        let e = jobj_set(e, "from", jstr("inst:$i2"))
+        let e = jobj_set(e, "to", jstr("master"))
+        let e = jobj_set(e, "gain", std.json.Value.from_f64(1.0))
+        edges.push(jobj_set(e, "kind", jstr("audio")))
+        i2 += 1
+    }
+    let r3: u64 = 0
+    while r3 < out.returns.len() {
+        let e = jempty_object()
+        let e = jobj_set(e, "from", jstr("return:$r3"))
+        let e = jobj_set(e, "to", jstr("master"))
+        let e = jobj_set(e, "gain", std.json.Value.from_f64(1.0))
+        edges.push(jobj_set(e, "kind", jstr("audio")))
+        r3 += 1
+    }
+    let patch = jempty_object()
+    let patch = jobj_set(patch, "nodes", std.json.Value.List { items: nodes })
+    let patch = jobj_set(patch, "edges", std.json.Value.List { items: edges })
+    let patch = jobj_set(patch, "audioRouted", std.json.Value.Bool { value: true })
+    out.raw = .Some(jobj_set(root, "patch", patch))
+    out
+}
+
 /// The number of top-level audio clips.
 pub fn clip_count(s: Song) -> u64 {
     raw_len(s, "clips")

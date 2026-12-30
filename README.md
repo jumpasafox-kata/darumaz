@@ -40,8 +40,15 @@ main Daruma app (TypeScript, Tauri and a Rust audio host):
   found, with a reduced synth (oscillator, lowpass voice filter, ADSR, track
   gain and pan, mono sends to four return buses, master gain).
 
-The window is 1120 × 780 and has nine tabs: Pattern, Scroll, Arranger,
-Mixer, Chords, Snail, Tuning, Sound and Rhythm. Its side panels collapse:
+The window is 1120 × 780 and has ten tabs: Pattern, Scroll, Arranger,
+Mixer, Chords, Snail, Tuning, Sound, Rhythm and Studio. It carries all 79
+Daruma themes (12 Daruma palettes starting with Sumi, plus 67 Renoise themes);
+the chosen theme is saved in `~/Darumaz.theme`. The toolbar opens four windows
+over the tabs: Preferences (theme picker, palette swatch, engine and host
+status, panel restore), Guide (seven workflow steps and a quick reference),
+Piano Keys (two octaves of the current tuning with octave, velocity, Hold,
+Clear and Write held chord; click a key to write the selected cell) and Export
+(project summary, paths, engine and Save/Render/Play). Its side panels collapse:
 Chordomat's Chord shapes, Tuning's Tuning library and Sound's instrument list
 fold to slim strips at the left (one shared left-panel state), and Pattern's
 Inspector, Scroll's Track instrument and Snail Keys' Key info fold to slim
@@ -67,9 +74,9 @@ demo clears the history.
   A–D, mute, solo, VCA group assignment, voices, per-track swing override and
   solo-safe; four return buses with gain, pan, cutoff and resonance; VCA group
   faders; audio lane faders and mutes; and Add instrument in the header.
-- **Chords**: shape picker, root, inversion, open voicing, note spelling and
-  mood readout, and a button that writes the voiced chord into the selected
-  cell at a quarter-note length.
+- **Chords**: shape picker, root, inversion, open voicing, note spelling
+  (cycles through all 21 notations) and mood readout, and a button that writes
+  the voiced chord into the selected cell at a quarter-note length.
 - **Snail Keys**: the actual curved Archimedean spiral, drawn on a canvas with
   one piano-like key per degree of the current tuning. It shows up to three laps
   (an octave per lap), capped at 96 keys. Hovering a key outlines it and reads
@@ -94,6 +101,15 @@ demo clears the history.
   note and velocity; seeded lines make a 5/8, 3/8 and 7/16 polyrhythm; figure
   and pattern previews update live; Fill pattern writes each line's onsets into
   its own track.
+- **Studio**: eight subtabs. Timing edits the selected cell's micro offset and
+  gate and lists timed cells; Audio edits lane gain/mute and saved clip start,
+  length, gain, pitch and stretch; Load shows engine, host, paths and data
+  counts; Routing builds a patch graph from the mixer, lists its nodes and
+  edges, edits edge gain and edits track sends; Control lists saved MIDI
+  bindings and the control map; Tempo & groove edits base BPM, swing, tempo-lane
+  points (add at cursor, row, BPM, remove) and per-track swing; Duplicator
+  describes the stack and chase rules; Score shows the order, tempo marks and a
+  per-track score preview of the current pattern.
 
 Open and Save use `~/Darumaz.drmi`. Render WAV and Play use `~/Darumaz.wav`.
 When `edo-host` is found, Render WAV and Play use the full native engine and
@@ -114,9 +130,15 @@ native engine for audio:
   read, saved and editable, but neither renderer performs them yet.
 - The window does not play the reference video. Audio recording/punch,
   sampler/keyboard-map editing, clip creation/trimming, track freeze controls,
-  automation curve drawing, Piano Keys audition, MIDI export, the plugin
-  browser, Preferences, the Guide, text fields for song/track names, and
-  PolyMetatron's seeded generator are not in the Blood window.
+  automation curve drawing, live MIDI input and MIDI-learn arming, MIDI
+  import/export, SVG/PDF score export, the plugin browser, the learnable
+  shortcut editor, duplicator stack editing and the chase switch, text fields
+  for song/track names, and PolyMetatron's seeded generator are not in the
+  Blood window. The remaining Tauri windows are not ported as separate windows:
+  tuning/scale editor, Save As, Help, Drift, MIDI take, plugin manager,
+  parameter assignment, PolyMetatron generator, chord library, automation canvas
+  and native plugin editors. Studio Routing edits the saved patch graph, but
+  `edo-host` still renders the fixed mixer.
 - Pattern automation curves are kept across save/load, copied by pattern
   duplicate and counted in Arranger and Sound, but not drawn or rendered.
   Track swing overrides, solo-safe, glide and mono are saved but not passed to
@@ -147,7 +169,7 @@ transitive packages) to a commit of `anomalyco/blood`.
 ```
 cd blood
 blood check && blood lint
-blood test                                             # 77 tests
+blood test                                             # 82 tests
 blood build darumaz.gui.main -o ../darumaz             # native Darumaz window
 blood build darumaz.main -o ../darumaz-cli             # command-line core
 ```
