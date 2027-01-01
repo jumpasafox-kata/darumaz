@@ -1,4 +1,4 @@
-/// Darumaz: the Blood-language microtonal tracker, with a command-line core.
+/// Daruma B-type: the Blood-language microtonal tracker, with a command-line core.
 ///
 /// It carries the tuning engine, Chordomat's chord shapes and voicing, Snail
 /// Keys' spiral, the `.drmi` song model and a WAV renderer, and works on the
@@ -477,7 +477,7 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fa
     0
 }
 
-priv fn cmd_render(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn cmd_render(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let pos = positionals(args)
     if pos.len() < 2 {
         print("usage: darumaz render <file.drmi> <out.wav> [--seconds S] [--track N] [--engine blood|host]\n")?
@@ -512,7 +512,7 @@ priv fn cmd_render(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.
     }
     if use_host {
         if darumaz.host.find_host() is .None {
-            print("darumaz: edo-host was not found; install Daruma or keep the native build in native/target/release\n")?
+            print("darumaz: edo-host was not found; run scripts/build-edo-host.sh (or sh build-edo-host.sh in the standalone repo) or install Daruma B-type\n")?
             return 2
         }
         if !darumaz.host.render_opts(s.clone(), seconds, out_path.clone(), track_opt is .Some(_)) {
@@ -671,14 +671,14 @@ priv fn cmd_demo(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails
     0
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if args.len() < 1 {
-        print("darumaz $VERSION (Blood): microtonal tracker sequencer\n\nRun 'darumaz help' for the commands.\n")?
+        print("Daruma B-type $VERSION (Blood): microtonal tracker sequencer\n\nRun 'darumaz help' for the commands.\n")?
         return 2
     }
     let cmd = args.get_cloned(0) ?? ""
     if cmd == "version" || cmd == "--version" || cmd == "-V" {
-        print("darumaz $VERSION (Blood)\n")?
+        print("Daruma B-type $VERSION (Blood)\n")?
         0
     } else if cmd == "help" || cmd == "--help" || cmd == "-h" {
         print(HELP)?
@@ -712,7 +712,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Pro
     }
 }
 
-const HELP: str = "Commands:\n  version                              print the Darumaz version\n  tune [EDO] [DEGREE] [--hz H] [--scale Q | --scl FILE] [--kbm ID|FILE] [--notation N]\n                                       list one octave, one degree, or the degree nearest a frequency\n  tunings [QUERY] [--category C]        list the 90 Sevish Tunings Pack scales (.scl)\n  kbms                                 list the 9 Sevish keyboard maps (.kbm)\n  scl <scale|id> [out.scl] | scl --edo N [out.scl]\n                                       write a tuning as a Scala .scl file, or print it\n  kbm [id] [out.kbm]                   write a Sevish keyboard map as .kbm, or list maps\n  chords [--edo N | --scale Q | --scl FILE] [--kbm ID] [--root D] [--invert I] [--open]\n                                       Chordomat: all shapes, intervals, voiced degrees\n  spiral [--edo N | --scale Q | --scl FILE] [--kbm ID] [--origin D] [--keys]\n                                       Snail Keys: spiral size, dark keys, key list\n  chord <in.drmi> <out.drmi> --shape ID [--pattern P] [--row R] [--track T] [--root D] [--invert I] [--open] [--length half|1|2|4|8|16|auto] [--inst I]\n                                       Chordomat: write a voiced chord into a project cell\n  inspect <file.drmi>                  show a project: tempo, tuning, tracks, instruments, patterns\n  render <file.drmi> <out.wav> [--seconds S] [--track N] [--engine blood|host]\n                                       render a project (or one track as a stem) to 16-bit stereo WAV;\n                                       --engine host uses edo-host for Plaits, vectors, samples, clips\n                                       and hosted plugins\n  demo <out.drmi> [--edo N | --scale Q | --scl FILE] [--kbm ID]\n                                       write a demo project made from Chordomat and Snail Keys\n"
+const HELP: str = "Commands:\n  version                              print the Daruma B-type version\n  tune [EDO] [DEGREE] [--hz H] [--scale Q | --scl FILE] [--kbm ID|FILE] [--notation N]\n                                       list one octave, one degree, or the degree nearest a frequency\n  tunings [QUERY] [--category C]        list the 90 Sevish Tunings Pack scales (.scl)\n  kbms                                 list the 9 Sevish keyboard maps (.kbm)\n  scl <scale|id> [out.scl] | scl --edo N [out.scl]\n                                       write a tuning as a Scala .scl file, or print it\n  kbm [id] [out.kbm]                   write a Sevish keyboard map as .kbm, or list maps\n  chords [--edo N | --scale Q | --scl FILE] [--kbm ID] [--root D] [--invert I] [--open]\n                                       Chordomat: all shapes, intervals, voiced degrees\n  spiral [--edo N | --scale Q | --scl FILE] [--kbm ID] [--origin D] [--keys]\n                                       Snail Keys: spiral size, dark keys, key list\n  chord <in.drmi> <out.drmi> --shape ID [--pattern P] [--row R] [--track T] [--root D] [--invert I] [--open] [--length half|1|2|4|8|16|auto] [--inst I]\n                                       Chordomat: write a voiced chord into a project cell\n  inspect <file.drmi>                  show a project: tempo, tuning, tracks, instruments, patterns\n  render <file.drmi> <out.wav> [--seconds S] [--track N] [--engine blood|host]\n                                       render a project (or one track as a stem) to 16-bit stereo WAV;\n                                       --engine host uses edo-host for Plaits, vectors, samples, clips\n                                       and hosted plugins\n  demo <out.drmi> [--edo N | --scale Q | --scl FILE] [--kbm ID]\n                                       write a demo project made from Chordomat and Snail Keys\n"
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
     let args = std.os.args()
@@ -726,11 +726,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
 }
 
 test "version and help" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
         assert VERSION == "0.5.0"
         let code = run(v(["version"]))?
         assert code == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == "darumaz 0.5.0 (Blood)\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "Daruma B-type 0.5.0 (Blood)\n"
         std.sys.Stdio.Capture.clear_stdout()
         let help_code = run(v(["help"]))?
         assert help_code == 0
@@ -743,7 +743,7 @@ test "version and help" {
 }
 
 test "tune prints an octave and one degree" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
         let code = run(v(["tune", "31"]))?
         assert code == 0
         let text = std.sys.Stdio.Capture.stdout_text()?
@@ -775,7 +775,7 @@ test "tune prints an octave and one degree" {
 }
 
 test "chords prints every shape with its degrees" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
         let code = run(v(["chords", "--edo", "31", "--root", "124"]))?
         assert code == 0
         let text = std.sys.Stdio.Capture.stdout_text()?
@@ -790,7 +790,7 @@ test "chords prints every shape with its degrees" {
 }
 
 test "spiral prints Snail Keys" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
         let code = run(v(["spiral", "--edo", "12", "--keys"]))?
         assert code == 0
         let text = std.sys.Stdio.Capture.stdout_text()?
@@ -803,7 +803,7 @@ test "spiral prints Snail Keys" {
 }
 
 test "demo then inspect and render through the CLI" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
         let code = run(v(["demo", "blood-demo.drmi", "--edo", "31"]))?
         assert code == 0
         let wrote = std.sys.Stdio.Capture.stdout_text()?
@@ -837,7 +837,7 @@ test "demo then inspect and render through the CLI" {
 }
 
 test "chord writes a voiced shape into a project" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
         let made = run(v(["demo", "in.drmi", "--edo", "12"]))?
         assert made == 0
         std.sys.Stdio.Capture.clear_stdout()
@@ -862,7 +862,7 @@ test "chord writes a voiced shape into a project" {
 }
 
 test "inspect shows swing and tempo lane points" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
         let json = "{\"title\":\"Lane\",\"bpm\":120,\"speed\":6,\"swing\":0.25,\"tempoLane\":[{\"row\":0,\"bpm\":120},{\"row\":8.5,\"bpm\":90}],\"tuning\":{\"name\":\"12-EDO\",\"type\":\"edo\",\"divisions\":12,\"periodCents\":1200,\"rootHz\":16.351597831287414,\"steps\":null},\"tracks\":[{\"name\":\"A\",\"gain\":0.9,\"pan\":0.5,\"mute\":false,\"solo\":false,\"sends\":[0.5,0,0,0]}],\"instruments\":[{\"name\":\"Lead\",\"wave\":\"saw\",\"attack\":0.005,\"decay\":0.1,\"sustain\":0.6,\"release\":0.1,\"gain\":0.5,\"pan\":0.5,\"cutoff\":900,\"res\":0.3,\"fx\":[{\"kind\":\"filtermangler\",\"on\":true,\"type\":\"lowpass\",\"cutoff\":1200,\"res\":0.2}]}],\"returns\":[{\"name\":\"Room\",\"gain\":0.5,\"pan\":0.4,\"type\":\"highpass\",\"cutoff\":1800,\"res\":0.2}],\"patterns\":[{\"name\":\"P\",\"lines\":16,\"rows\":[[],[],[],[],[],[],[],[],[]]}],\"order\":[0]}"
         std.sys.write_text("lane.drmi", json)?
         let code = run(v(["inspect", "lane.drmi"]))?
@@ -881,7 +881,7 @@ test "inspect shows swing and tempo lane points" {
 }
 
 test "tunings, scl, kbm and notation commands" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
         let code = run(v(["tunings"]))?
         assert code == 0
         let list = std.sys.Stdio.Capture.stdout_text()?
@@ -945,7 +945,7 @@ test "tunings, scl, kbm and notation commands" {
 }
 
 test "unknown command reports and exits 2" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test } {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
         let code = run(v(["nope"]))?
         assert code == 2
         assert std.sys.Stdio.Capture.stdout_text()?.contains("unknown command 'nope'")

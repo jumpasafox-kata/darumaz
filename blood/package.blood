@@ -8,8 +8,8 @@ Package {
     ]
     windows: Windows {
         icon: "darumaz.ico"
-        product: "Darumaz"
-        description: "Darumaz microtonal tracker, written in Blood"
+        product: "Daruma B-type"
+        description: "Daruma B-type microtonal tracker, written in Blood"
         copyright: "GPL-3.0-or-later, Rose and Daruma contributors"
     }
 }

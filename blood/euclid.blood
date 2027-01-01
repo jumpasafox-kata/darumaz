@@ -1,4 +1,4 @@
-/// Euclidean rhythms and polyrhythms for Darumaz, ported from `src/euclid.ts`.
+/// Euclidean rhythms and polyrhythms for Daruma B-type, ported from `src/euclid.ts`.
 /// Bjorklund's algorithm spreads `pulses` onsets over `steps` as evenly as it
 /// can: E(3,8) is x..x..x., E(5,8) is x.x.x.xx. Lines with different steps
 /// over the same rows make a polyrhythm.

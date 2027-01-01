@@ -1,4 +1,4 @@
-/// Vector-shape specifications for Darumaz, ported from `VECTOR_SHAPES` in
+/// Vector-shape specifications for Daruma B-type, ported from `VECTOR_SHAPES` in
 /// `src/song.ts`: fifteen Sternmull-style figures. Each shape has its own
 /// parameter count, labels, ranges, steps and defaults, so editing a saved
 /// parameter never clamps it into another shape's range.

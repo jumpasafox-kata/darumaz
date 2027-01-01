@@ -2,3 +2,4 @@
 /darumaz
 /darumaz-cli
 *.wav
+/native/target/

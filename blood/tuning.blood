@@ -680,7 +680,7 @@ priv fn scl_pitch(cents: f64, raw: str) -> str {
 /// period but omits the implicit root; the period goes last.
 pub fn scl_text(t: Tuning) -> str {
     let clean = t.name.replace("\r", " ").replace("\n", " ").replace("!", " ").trim()
-    let desc = if clean.is_empty() { "Darumaz tuning" } else { clean }
+    let desc = if clean.is_empty() { "Daruma B-type tuning" } else { clean }
     let written = Vec.new<str>()
     if is_edo(t) {
         let n = if t.divisions < 1 { 1 } else { t.divisions }
@@ -756,7 +756,7 @@ pub fn scl_text(t: Tuning) -> str {
 /// Serialize a keyboard mapping as a Scala `.kbm` file.
 pub fn kbm_text(k: Kbm) -> str {
     let clean = k.name.replace("\r", " ").replace("\n", " ").trim()
-    let desc = if clean.is_empty() { "Darumaz keyboard map" } else { clean }
+    let desc = if clean.is_empty() { "Daruma B-type keyboard map" } else { clean }
     let out = "! ${desc}\n${k.size}\n${k.first}\n${k.last}\n${k.middle}\n${k.ref_note}\n${fixed(k.ref_hz, 6)}\n${k.octave}\n"
     let i: u64 = 0
     while i < k.size {

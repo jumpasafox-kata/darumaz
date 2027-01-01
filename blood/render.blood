@@ -57,12 +57,18 @@ pub struct Event {
     pub fm_ratio: f64
     pub fm_index: f64
     pub stages: Vec<darumaz.song.FilterSpec>
+    /// Portamento time in seconds, from the instrument or a glide FX command.
+    pub glide: f64
     /// Velocity x track gain x instrument gain x master gain.
     pub amp: f64
     /// Velocity x track gain, before instrument gain, pan and master: the
     /// mono voice level the sends tap.
     pub send_amp: f64
     pub pan: f64
+    /// The cell's step effect, when it has one, so the host script can attach
+    /// a G-J filter or drive stage to the attack it starts.
+    pub fx_cmd: Option<u64>
+    pub fx_val: Option<u64>
 }
 
 priv fn next_event_row(pat: darumaz.song.Pattern, track: u64, from: u64) -> Option<u64> {
@@ -103,6 +109,13 @@ priv fn row_offset_rows(s: darumaz.song.Song, pat: darumaz.song.Pattern, track: 
     let cell = line.get_cloned(track) ?? darumaz.song.empty_cell()
     let at = darumaz.song.cell_at_ticks(s, cell)
     (at + darumaz.song.swing_ticks(s, track, row)) / sp.to_f64()
+}
+
+// Deterministic roll for a duplicated attack, so the renderer, MIDI export
+// and host script always agree on which repeats fire.
+priv fn dup_roll(pi: u64, row: u64, track: u64, n: u64) -> f64 {
+    let h = (pi * 374761393 + row * 668265263 + track * 2246822519 + n * 3266489917) % 1000003
+    h.to_f64() / 1000003.0
 }
 
 /// Every note-on the order plays, in row and track order (each track keeps its
@@ -160,7 +173,8 @@ pub fn events(s: darumaz.song.Song) -> Vec<Event> {
                             vol_run[tr] = clamped / 64.0
                         }
                     }
-                    let active = !s.tracks[tr].mute && (!any_solo || s.tracks[tr].solo)
+                    let solo_safe = darumaz.song.raw_bool_at(s, "tracks", tr, "soloSafe", false)
+                    let active = !s.tracks[tr].mute && (!any_solo || s.tracks[tr].solo || solo_safe)
                     if active && tr < inst_run.len() {
                         if cell.note is .Some(note) {
                             if note >= 0.0 {
@@ -213,31 +227,88 @@ pub fn events(s: darumaz.song.Song) -> Vec<Event> {
                                 let send_amp = vel * s.tracks[tr].gain
                                 let amp = send_amp * ins.gain * s.master
                                 let notes = darumaz.song.cell_notes(cell)
-                                let vi: u64 = 0
-                                while vi < notes.len() {
-                                    let degree = notes.get_cloned(vi) ?? 0.0
-                                    out.push(Event {
-                                        start,
-                                        gate,
-                                        degree,
-                                        track: tr,
-                                        inst: inst_idx,
-                                        vel,
-                                        wave: ins.wave.clone(),
-                                        attack: ins.attack,
-                                        decay: ins.decay,
-                                        sustain: ins.sustain,
-                                        release: ins.release,
-                                        cutoff: ins.cutoff,
-                                        res: ins.res,
-                                        fm_ratio: ins.fm_ratio,
-                                        fm_index: ins.fm_index,
-                                        stages: ins.fx.clone(),
-                                        amp,
-                                        send_amp,
-                                        pan: if cell.inst is .Some(_) { ins.pan } else { track_pan(s.tracks[tr], ins.pan) },
-                                    })
-                                    vi += 1
+                                let mono = darumaz.song.instrument_param_value(s.clone(), inst_idx, 29) > 0.5
+                                let inst_glide = darumaz.song.instrument_param_value(s.clone(), inst_idx, 28)
+                                let glide_ticks = if cell.fx is .Some(fx) {
+                                    if fx.cmd == 3 {
+                                        if fx.val > 0 { fx.val.to_f64() } else { inst_glide }
+                                    } else {
+                                        inst_glide
+                                    }
+                                } else {
+                                    inst_glide
+                                }
+                                let fx_cmd_opt: Option<u64> = .None
+                                let fx_val_opt: Option<u64> = .None
+                                if cell.fx is .Some(fx) {
+                                    fx_cmd_opt = .Some(fx.cmd)
+                                    fx_val_opt = .Some(fx.val)
+                                }
+                                let dup = darumaz.song.cell_dup(s.clone(), pi, r, tr)
+                                let attacks: u64 = if dup.count > 0 { dup.count + 1 } else { 1 }
+                                let ai: u64 = 0
+                                while ai < attacks {
+                                    let mult = if ai == 0 { 1.0 } else { std.f64.pow(dup.vel, ai.to_f64()) }
+                                    let fire = if ai == 0 || dup.chance >= 1.0 {
+                                        true
+                                    } else if dup.chance <= 0.0 {
+                                        false
+                                    } else {
+                                        dup_roll(pi, r, tr, ai) < dup.chance
+                                    }
+                                    if fire {
+                                        let d_ticks = at_base + ai.to_f64() * dup.time.to_f64()
+                                        let d_pos = abs_row.to_f64() + d_ticks / speed.to_f64()
+                                        let d_start = darumaz.song.time_at_pos(s, row_start, d_pos)
+                                        let d_gate: f64 = if cell.len is .Some(len) {
+                                            let ticks = if len < 1 { 1 } else { len }
+                                            let end_t = darumaz.song.time_at_pos(s, row_start, d_pos + ticks.to_f64() / speed.to_f64())
+                                            if end_t > d_start { end_t - d_start } else { 0.0 }
+                                        } else {
+                                            gate
+                                        }
+                                        let d_vel = vel * mult
+                                        let d_send = send_amp * mult
+                                        let d_amp = amp * mult
+                                        let shift = ai.to_i64() * dup.pitch
+                                        let glide_end_pos = d_pos + glide_ticks / speed.to_f64()
+                                        let glide_end = darumaz.song.time_at_pos(s, row_start, glide_end_pos)
+                                        let glide_s = if glide_end > d_start { glide_end - d_start } else { 0.0 }
+                                        // A mono instrument keeps the newest chord voice,
+                                        // as the host's one-voice limit does.
+                                        let vi = if mono && notes.len() > 1 { notes.len() - 1 } else { 0 }
+                                        while vi < notes.len() {
+                                            let base_deg = notes.get_cloned(vi) ?? 0.0
+                                            let shifted = base_deg + shift.to_f64()
+                                            let degree = if shifted < 0.0 { 0.0 } else { shifted }
+                                            out.push(Event {
+                                                start: d_start,
+                                                gate: d_gate,
+                                                degree,
+                                                track: tr,
+                                                inst: inst_idx,
+                                                vel: d_vel,
+                                                wave: ins.wave.clone(),
+                                                attack: ins.attack,
+                                                decay: ins.decay,
+                                                sustain: ins.sustain,
+                                                release: ins.release,
+                                                cutoff: ins.cutoff,
+                                                res: ins.res,
+                                                fm_ratio: ins.fm_ratio,
+                                                fm_index: ins.fm_index,
+                                                stages: ins.fx.clone(),
+                                                glide: glide_s,
+                                                amp: d_amp,
+                                                send_amp: d_send,
+                                                pan: if cell.inst is .Some(_) { ins.pan } else { track_pan(s.tracks[tr], ins.pan) },
+                                                fx_cmd: fx_cmd_opt,
+                                                fx_val: fx_val_opt,
+                                            })
+                                            vi += 1
+                                        }
+                                    }
+                                    ai += 1
                                 }
                             }
                         }
@@ -976,6 +1047,30 @@ test "muted and soloed tracks shape the mix" {
     s.tracks[1].solo = true
     // Only Chordomat's chords remain: 6 voices per pattern (3 + 3).
     assert events(s).len() == 24
+}
+
+test "solo-safe tracks stay audible under a solo" {
+    let json = r#"{
+      "title":"SoloSafe","bpm":120,"speed":6,"masterGain":0.8,
+      "tuning":{"name":"12-EDO","type":"edo","divisions":12,"periodCents":1200,"rootHz":16.351597831287414,"steps":null},
+      "tracks":[
+        {"name":"A","gain":0.9,"pan":0.5,"mute":false,"solo":true},
+        {"name":"B","gain":0.9,"pan":0.5,"mute":false,"solo":false,"soloSafe":true},
+        {"name":"C","gain":0.9,"pan":0.5,"mute":false,"solo":false}
+      ],
+      "instruments":[{"name":"S","wave":"sine","attack":0.005,"decay":0.1,"sustain":0.7,"release":0.1,"gain":0.5,"pan":0.5}],
+      "patterns":[{"name":"P","lines":1,"rows":[[
+        {"note":48,"inst":0,"len":6},
+        {"note":50,"inst":0,"len":6},
+        {"note":52,"inst":0,"len":6}
+      ]]}],
+      "order":[0]
+    }"#
+    let s = darumaz.song.from_drmi(json)?
+    let list = events(s)
+    assert list.len() == 2
+    assert list[0].track == 0
+    assert list[1].track == 1
 }
 
 test "untagged note holds across order slots" {
